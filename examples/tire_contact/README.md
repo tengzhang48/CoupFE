@@ -7,7 +7,7 @@ This directory is a layered research study:
 
 - `mesh.py` builds and checks a structured hollow-torus Hex8 mesh.
 - `run.py` solves a gravity-loaded, mixed-`u-p` tire on a rigid floor through
-  smoothed barrier contact.
+  barrier contact with Coulomb friction.
 - `vonmises.py` independently reconstructs element von Mises stress.
 - `analyze.py` writes a deformed legacy-VTK file and checks that stress
   concentrates near the contact region.

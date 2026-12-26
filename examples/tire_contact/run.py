@@ -2,7 +2,7 @@
 
 This composes a **hollow rubber torus** (mixed u-p Hex8), its inner rim
 **held** (the wheel mount), under
-**gravity**, resting tread-down on a rigid `HalfSpace` ground with **smoothed Coulomb friction**, solved
+**gravity**, resting tread-down on a rigid `HalfSpace` ground with **Coulomb friction**, solved
 by `solve_dynamics`.
 
 Only the mesh currently has a reviewed pytest gate. No retained full-solve
@@ -84,9 +84,10 @@ def solve_tire(grav=GRAV, mu=MU, n_steps=N_STEPS, n_phi=N_PHI, n_theta=N_THETA, 
 
     z_ground = nodes[:, 2].min() - GAP0                        # floor just below the tread (gap0 > 0)
     floor = HalfSpace([0.0, 0.0, z_ground], [0.0, 0.0, 1.0])
+    # the pressure-scaled friction law, by name (FRICTION_EPS = its elastic slip at the onset of sliding)
     contact = RigidBarrierContact(nodes, tread, floor, dof_per_node=3, comps=(0, 1, 2),
-                                  dhat=DHAT, kappa=KAPPA, mass=nodal[tread],
-                                  mu=mu, friction_eps=FRICTION_EPS)
+                                  dhat=DHAT, kappa=KAPPA, mu=mu, friction_law="coulomb",
+                                  friction_eps=FRICTION_EPS)
 
     # Rim held in x,y (upright, no tipping/fore-aft/roll) but FREE in z: gravity drops the tire
     # vertically onto the floor so the tread flattens into a contact patch (a suspension-strut mount).

@@ -41,7 +41,7 @@ def test_serial_3d_collision_example():
 
 
 def test_serial_3d_friction_example():
-    """Two F-bar Hex8 blocks, gravity-seated + the top sheared; ppf smoothed friction holds (μ>0 slip <
+    """Two F-bar Hex8 blocks, gravity-seated + the top sheared; Coulomb friction holds (μ>0 slip <
     frictionless), penetration-free. The serial companion to the distributed 3D friction demo."""
     output = _run_example("examples/contact_3d_friction/run.py", timeout=500)
     assert "min signed interface gap over trajectory" in output

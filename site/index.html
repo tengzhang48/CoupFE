@@ -126,8 +126,8 @@
                 <h3>Evaluation is separate from commit</h3>
                 <p>
                   Compiled elements keep trial evaluation separate from committed state.
-                  Generic accepted-step orchestration is not yet complete for every
-                  failure and multi-increment path.
+                  The solvers commit only a converged step. Models with a history across
+                  load increments need their own driver.
                 </p>
               </div>
             </article>
@@ -241,7 +241,7 @@
               <figcaption>
                 <p class="snapshot-eyebrow">3-D dynamics + contact</p>
                 <strong>Block collision · signed-gap contact</strong>
-                <span>Minimum signed interface gap <code>2.175e-02</code> (collision) and <code>2.503e-02</code> (friction run) stay positive; smoothed-friction slip ratio <code>0.65</code> of the frictionless run.</span>
+                <span>Minimum signed interface gap <code>2.175e-02</code> (collision) and <code>2.503e-02</code> (friction run) stay positive; Coulomb-friction slip ratio <code>0.59</code> of the frictionless run.</span>
                 <a class="snapshot-source" href="https://github.com/tengzhang48/CoupFE/tree/main/examples/contact_3d_blocks">Runner <span aria-hidden="true">→</span></a>
               </figcaption>
             </figure>

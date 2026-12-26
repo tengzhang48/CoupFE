@@ -82,9 +82,9 @@ The intended state protocol is transactional:
 4. The solver commits exactly once after accepting a step.
 
 This protocol is required for reproducible tangents and path-dependent models.
-The compiled-element interface separates evaluation from commit, but the
-generic drivers do not yet enforce accepted-only external-state commit in every
-failure path, and `solve_increments` remains history-free. Distributed support
+The compiled-element interface separates evaluation from commit, and the serial
+and distributed solvers commit only a converged step. `solve_increments` remains
+history-free. Distributed support
 must also be claimed separately; a working serial state path does not establish
 distributed state ownership or commit behavior.
 
@@ -96,8 +96,8 @@ have lifecycles different from bulk quadrature state. Keeping this boundary
 allows bulk kernels to stay simple while contact implementations evolve behind
 the same residual/tangent/commit contract.
 
-Each contact mode needs its own evidence. Penalty, barrier, smoothed friction,
-return-map friction, and multiplier methods have different conditioning,
+Each contact mode needs its own evidence. Penalty, barrier, return-map
+friction, and multiplier methods have different conditioning,
 feasibility, and state semantics. A passing test for one mode cannot qualify
 another.
 

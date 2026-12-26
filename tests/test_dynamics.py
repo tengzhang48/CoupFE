@@ -126,29 +126,35 @@ def test_adaptive_dynamics_handles_contact_impact():
     from coupfe import solve_dynamics_adaptive
 
     class DtSensitiveFloor:
-        """1-D penalty floor that raises if the timestep is too large.
+        """1-D log-barrier floor (IPC barrier, infinite at zero gap) that
+        raises if the timestep is too large.
 
-        This is a stand-in for a hard contact/impact where the CCD bound or
-        the nonlinear solve only becomes reliable below a critical dt.  The
-        adaptive driver must cut dt until the operator is happy.
+        A stand-in for a hard contact/impact where the nonlinear solve only
+        becomes reliable below a critical dt.  The adaptive driver must cut dt
+        until the operator is happy.
         """
 
-        def __init__(self, k=1.0e4, dt_max=0.01):
-            self.k = float(k)
+        def __init__(self, kappa=1.0e3, dhat=0.1, dt_max=0.01):
+            self.kappa, self.dhat = float(kappa), float(dhat)
             self.dt_max = float(dt_max)
 
         def residual(self, U, state, t, dt):
             if dt > self.dt_max:
                 raise RuntimeError("timestep too large for contact operator")
-            x = float(U[0])
-            if x >= 0.0:
+            x, d = float(U[0]), self.dhat
+            if x >= d:
                 return Residual(np.array([0], dtype=int), np.array([0.0]))
-            return Residual(np.array([0], dtype=int), np.array([-self.k * x]))
+            r = self.kappa * (-2.0 * (x - d) * np.log(x / d) - (x - d) ** 2 / x)
+            return Residual(np.array([0], dtype=int), np.array([r]))
 
         def tangent(self, U, state, t, dt):
-            x = float(U[0])
+            x, d = float(U[0]), self.dhat
+            k = 0.0
+            if x < d:
+                k = self.kappa * (-2.0 * np.log(x / d) - 4.0 * (x - d) / x
+                                  + (x - d) ** 2 / x ** 2)
             return Tangent(np.array([0], dtype=int), np.array([0], dtype=int),
-                           np.array([0.0 if x >= 0.0 else -self.k]))
+                           np.array([k]))
 
         def commit(self, U, state, t, dt):
             return state
@@ -156,11 +162,11 @@ def test_adaptive_dynamics_handles_contact_impact():
         def max_step(self, U, dU):
             if dU[0] >= 0.0:
                 return 1.0
-            return max(0.0, min(1.0, -0.99 * U[0] / dU[0]))
+            return max(0.0, min(1.0, -0.8 * U[0] / dU[0]))
 
     m = 1.0
     inertia = InertiaOperator([m], 1, u0=[1.0], v0=[-10.0])   # drop toward floor
-    floor = DtSensitiveFloor(k=1.0e4, dt_max=0.01)
+    floor = DtSensitiveFloor(kappa=1.0e3, dhat=0.1, dt_max=0.01)
 
     U, info = solve_dynamics_adaptive(
         [inertia, floor], np.array([1.0]), 1, {},
@@ -169,5 +175,5 @@ def test_adaptive_dynamics_handles_contact_impact():
     )
     assert abs(info["t"] - 0.5) < 1.0e-12
     assert np.isfinite(U).all()
-    assert U[0] >= -1e-6                                      # no penetration
+    assert U[0] > 0.0                                         # no penetration
     assert info["n_cuts"] > 0                                 # large steps forced cuts

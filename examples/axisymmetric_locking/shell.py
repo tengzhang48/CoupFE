@@ -123,7 +123,9 @@ def solve_inflation(element, formulation, props, p_end, *, A=1.0, B=2.0,
     for step in range(1, steps + 1):
         d = dict(bc)
         d[pdof] = p_end * step / steps
-        U, _, nit = newton_solve([solid, cav], U, None, ndof, d, rtol=1e-10, atol=1e-12,
+        # atol sits above the rounding level of the residual: with K/G = 1e4 the pressure terms
+        # cancel to about 1e-11 at internal forces of order 1, so a smaller value is never reached
+        U, _, nit = newton_solve([solid, cav], U, None, ndof, d, rtol=1e-10, atol=1e-10,
                                  maxit=40, line_search="admissible", predictor="tangent")
         iterations += nit
         R, _ = assemble_residual([solid, cav], U, None, 1.0, 1.0, ndof)

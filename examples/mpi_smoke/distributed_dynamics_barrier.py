@@ -13,7 +13,9 @@ cross-rank deformable-contact helper + global CCD.
 
 The current run reports a serial-operator sanity comparison, convergence, and
 an engaged positive gap. The two drivers use different line searches, so exact
-trajectory agreement is not a gate. An optional output path supports an
+trajectory agreement is not a gate. The meshes are aligned, so each contact
+keeps its edge during a step (`freeze_pairing`); choosing the edge again at every
+iteration makes Newton cycle here. An optional output path supports an
 external same-revision comparison across rank counts.
 
     OMP_NUM_THREADS=1 mpirun -n 4 python examples/mpi_smoke/distributed_dynamics_barrier.py
@@ -24,6 +26,7 @@ from __future__ import annotations
 import sys
 
 import numpy as np
+from gates import GapTrajectory
 from petsc4py import PETSc
 
 from coupfe.assembly.assemble import solve_dynamics
@@ -66,7 +69,7 @@ def serial_reference(nodes, elems, secondary, edges, base, ndof, M, force):
                            dof_per_node=2, n_svars=0, mcrd=2, n_elem=len(elems))
     group = ElementGroup(elem, nodes, elems, dof_per_node=2)
     contact = DeformableBarrierContact2D(nodes, secondary, edges, dof_per_node=2,
-                                         dhat=DHAT, kappa=KAPPA)
+                                         dhat=DHAT, kappa=KAPPA, freeze_pairing=True)
     inertia = InertiaOperator(M, ndof, damping=DAMP)
 
     class _Grav:
@@ -99,42 +102,27 @@ def main():
                            dof_per_node=2, n_svars=0, mcrd=2, n_elem=max(len(my_gm), 1))
 
     dc = {"kind": "barrier", "nodes_ref": nodes, "secondary": secondary, "edges": edges,
-          "dhat": DHAT, "kappa": KAPPA}
+          "dhat": DHAT, "kappa": KAPPA, "freeze_pairing": True}
+    gaps = GapTrajectory(nodes, secondary, edges)
     dirich = {int(n) * 2 + c: 0.0 for n in base for c in (0, 1)}
 
     U_par, info = solve_dynamics_distributed(
         ndof, my_gm, my_coords, 2, elem.element_rk_batch, dirich, M,
         dt=DT, n_steps=N_STEPS, damping=DAMP, force=force, tol=1e-8,
-        pc="lu", solver="superlu_dist", deformable_contact=dc)
+        pc="lu", solver="superlu_dist", deformable_contact=dc, step_callback=gaps)
 
     if rank == 0:
         U_ser = serial_reference(nodes, elems, secondary, edges, base, ndof, M, force)
         err = float(np.max(np.abs(U_par - U_ser)))
         umax = float(np.max(np.abs(U_ser)))
-        probe = DeformableBarrierContact2D(nodes, secondary, edges, dof_per_node=2,
-                                           dhat=DHAT, kappa=KAPPA)
-        pos = probe._positions_all(U_par)
-        gaps = []
-        for v in secondary:
-            v = int(v)
-            c = probe._closest_edge(U_par, pos[v], v)
-            if c is None:
-                continue
-            a, b = c
-            x0, x1 = pos[a], pos[b]
-            e = x1 - x0
-            xi = min(1.0, max(0.0, float((pos[v] - x0) @ e) / float(e @ e)))
-            nrm = np.array([-e[1], e[0]]) / np.sqrt(float(e @ e))
-            gaps.append(float((pos[v] - (x0 + xi * e)) @ nrm))
-        min_gap = min(gaps) if gaps else np.inf
-        penetration_free = min_gap > 0.0
-        engaged = min_gap < DHAT
+        min_gap = gaps.min_gap
+        penetration_free = gaps.penetration_free(N_STEPS)
+        engaged = gaps.min_distance < DHAT
         converged = info["rnorm"] < 1e-7 and not info["ksp_diverged"]
         # Current-run gate = positive gap + engagement + convergence. The serial number is a SANITY
-        # check, not an exact gate: the distributed driver is ppf-style (CCD bound, no residual
-        # backtracking) while serial newton_solve backtracks, so two valid backward-Euler
-        # trajectories drift over the steps. Saved U can be compared across rank counts in an
-        # external, same-revision qualification run.
+        # check, not an exact gate: the two drivers stop Newton at different residuals and have
+        # different linear solvers, so the trajectories drift apart a little over the steps. Saved U
+        # can be compared across rank counts in an external, same-revision qualification run.
         ok = penetration_free and engaged and converged
         if len(sys.argv) > 1:
             np.save(sys.argv[1], U_par)

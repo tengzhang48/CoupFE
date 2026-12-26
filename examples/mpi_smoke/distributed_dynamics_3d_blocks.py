@@ -30,21 +30,18 @@ from __future__ import annotations
 import sys
 
 import numpy as np
+from gates import GapTrajectory
 from petsc4py import PETSc
 
 from coupfe import neo_hookean_kernel_props
 from coupfe.assembly.distributed import element_partition, solve_dynamics_distributed
 from coupfe.mesh import KernelMeshView
-from coupfe.operators.contact3d import (
-    DeformableBarrierContact3D,
-    point_triangle_coeff_unclassified,
-)
 from coupfe.runtime.compiled_element import CompiledElement, build_element_kernel
 
 _HEX8_FOR = "coupfe/runtime/elements/neo_hookean_hex8_fbar.for"   # scoped F-bar formulation
 NE = 2                                  # NE×NE×NE hexes per block
 G, K_BULK, DENSITY = 1.0, 10.0, 1.0     # K/G = 10 (moderate compressibility)
-DHAT, KAPPA = 0.04, 1.0e2               # κ ~ K_bulk (matched); CCD owns non-penetration
+DHAT, KAPPA = 0.04, 1.0e2               # one contact carries at most KAPPA*DHAT**2; CCD owns non-penetration
 GAP0 = 1.2 * DHAT                       # top block starts just ABOVE the band (separated)
 V0 = 0.15                               # gentle downward impact velocity (v0/c ≈ 0.09 → small strain)
 DT, N_STEPS, DAMP = 0.02, 25, 2.0
@@ -120,17 +117,6 @@ def lumped_mass_hex8(nodes, elems, density, ndof):
     return M
 
 
-def _min_interface_gap(U, nodes, secondary, faces):
-    pos = nodes + U.reshape(len(nodes), 3)
-    g = np.inf
-    for v in secondary:
-        v = int(v)
-        for f in faces:
-            w = point_triangle_coeff_unclassified(pos[v], pos[f[0]], pos[f[1]], pos[f[2]])
-            g = min(g, float(np.linalg.norm(pos[v] - (w[0]*pos[f[0]] + w[1]*pos[f[1]] + w[2]*pos[f[2]]))))
-    return g
-
-
 def main():
     comm = PETSc.COMM_WORLD
     rank, size = comm.getRank(), comm.getSize()
@@ -153,27 +139,21 @@ def main():
     # vertex-face is correct and sufficient; edge-edge is for non-flat geometry (verified separately in
     # distributed_3d_primitives). Fixed κ (no adaptive M/gap² over-repulsion).
     dc = {"kind": "barrier", "nodes_ref": nodes, "vertices": secondary, "faces": faces,
-          "edges": np.zeros((0, 2), int), "dhat": DHAT, "kappa": KAPPA}
+          "edges": np.zeros((0, 2), int), "dhat": DHAT, "kappa": KAPPA, "pairing": "freeze"}
     dirich = {int(n) * 3 + c: 0.0 for n in base for c in (0, 1, 2)}
 
-    # Track the minimum reported interface gap over this trajectory. A value in
-    # (0, d̂) shows that contact engaged without a sampled crossing for this run.
-    min_gap = [np.inf]
-
-    def track(step, U_full, rk):
-        if rk == 0:
-            min_gap[0] = min(min_gap[0], _min_interface_gap(U_full, nodes, secondary, faces))
+    gaps = GapTrajectory(nodes, secondary, faces)
 
     U_par, info = solve_dynamics_distributed(
         ndof, my_gm, my_coords, 3, elem.element_rk_batch, dirich, M,
         dt=DT, n_steps=N_STEPS, v0=v0, damping=DAMP, force=None, tol=1e-7,
-        pc="lu", solver="superlu_dist", deformable_contact=dc, step_callback=track)
+        pc="lu", solver="superlu_dist", deformable_contact=dc, step_callback=gaps)
 
     if rank == 0:
-        mg = float(min_gap[0])
+        mg = gaps.min_gap
         converged = info["rnorm"] < 1e-6 and not info["ksp_diverged"]
-        collided = mg < DHAT                                 # the blocks came into contact
-        penetration_free = mg > 0.0                          # positive sampled gap in this run
+        collided = gaps.min_distance < DHAT                           # the blocks came into contact
+        penetration_free = gaps.penetration_free(N_STEPS)    # signed gap at every step
         ok = converged and collided and penetration_free
         if len(sys.argv) > 1:
             np.save(sys.argv[1], U_par)

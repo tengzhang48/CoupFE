@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from coupfe.operators.contact import DeformableBarrierContact2D
 
@@ -80,3 +81,14 @@ def test_body_id_excludes_self_contact():
     """The defensive same-body exclusion also yields zero rest force when separated."""
     nodes, bn, be, body = _disks([(0.0, 0.0), (6.0, 0.0), (3.0, 5.0)])
     assert _force(nodes, bn, be, body_id=body) < 1e-9
+
+
+def test_body_id_also_excludes_own_edges_from_the_collision_bound():
+    X = np.array([[0., 0.1], [-1., 0.], [1., 0.], [-1., -0.2], [1., -0.2]])
+    op = DeformableBarrierContact2D(X, [0], [[1, 2], [3, 4]], dof_per_node=2, dhat=0.05, body_id=[0, 0, 0, 1, 1])
+    U = np.zeros(X.size)
+    dU = U.copy()
+    dU[1] = -0.15
+    assert op.max_step(U, dU) == 1.0  # crosses the excluded edge, stays 0.15 mm above the other body
+    dU[1] = -0.4
+    assert op.max_step(U, dU) == pytest.approx(0.9 * 0.3 / 0.4, rel=0, abs=2e-14)

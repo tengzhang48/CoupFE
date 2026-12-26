@@ -90,7 +90,9 @@ def main(n_cyl=6, lid_step=1.5):
     ])
     ndof = len(nodes) * 2
     lid_nodes = np.arange(n_cnode, len(nodes))
-    lid_bottom_edges = np.array([[lbottom[i], lbottom[i + 1]] for i in range(len(lbottom) - 1)], int)
+    # wound right-to-left, so the lid's outside (below it) is on the LEFT of a->b, the convention of the barrier and
+    # of build_model.boundary_edges (left-to-right would put the pack inside the lid)
+    lid_bottom_edges = np.array([[lbottom[i + 1], lbottom[i]] for i in range(len(lbottom) - 1)], int)
 
     # --- two element groups: cylinders (soft F-bar) + lid (stiff F-bar) ---
     kernel = build_element_kernel(_FOR, "neo_fbar_q4_dl")
@@ -108,14 +110,17 @@ def main(n_cyl=6, lid_step=1.5):
     grav = ConstForce(np.arange(2 * n_cnode), np.tile([0.0, -3.0], n_cnode))  # gravity on cylinders only
 
     # rigid fixed walls (floor + sides) — fixed obstacles don't tunnel
+    # the pressure-scaled friction law, by name (FEPS = its elastic slip at the onset of sliding)
     walls = [HalfSpace([xL, yB], [0, 1]), HalfSpace([xL, yB], [1, 0]), HalfSpace([xR, yB], [-1, 0])]
     wall_ops = [RigidBarrierContact(nodes, cbnodes, w, dof_per_node=2, comps=(0, 1),
-                                    dhat=DHAT, kappa=KAPPA, mass=nodal[cbnodes], mu=0.1, friction_eps=FEPS)
+                                    dhat=DHAT, kappa=KAPPA, mu=0.1, friction_law="coulomb", friction_eps=FEPS)
                 for w in walls]
-    # ONE deformable barrier: cylinder nodes vs (cylinder + lid-bottom) edges
+    # ONE deformable barrier: cylinder nodes vs (cylinder + lid-bottom) edges. body_id: one id
+    # per disk and one for the lid; without it a disk's node pairs with a non-adjacent edge of its own disk,
+    # whose signed gap is negative
     all_edges = np.vstack([cbedges, lid_bottom_edges])
     contact = DeformableBarrierContact2D(nodes, cbnodes, all_edges, dof_per_node=2, comps=(0, 1),
-                                         dhat=DHAT, kappa=KAPPA, mass=nodal[cbnodes], mu=0.1,
+                                         dhat=DHAT, kappa=KAPPA, mu=0.1, friction_law="coulomb",
                                          friction_eps=FEPS, body_id=body_id)
 
     def dirichlet(t):

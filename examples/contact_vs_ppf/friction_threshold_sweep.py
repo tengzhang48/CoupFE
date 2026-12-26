@@ -13,7 +13,7 @@ critical value `μ_crit = tan θ = 0.5`. The observable is the contact-interface
 
 Run this to inspect monotonicity, non-penetration, and the effect of
 `friction_eps`; retain both environments and outputs before making an upstream
-comparison. Soft-box elasticity, damped relaxation, and smoothing mean this is
+comparison. Soft-box elasticity, damped relaxation, and the elastic stick mean this is
 not a quantitative rigid-block threshold benchmark.
 
     PYTHONPATH=. python examples/contact_vs_ppf/friction_threshold_sweep.py

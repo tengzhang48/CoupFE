@@ -141,8 +141,11 @@ def run_collision_snapshot():
     M = _lumped_mass(nodes, elems, DENSITY, ndof)
     v0 = np.zeros(ndof); v0[top_block * 3 + 2] = -V0      # downward impact on the top block
     inertia = InertiaOperator(M, ndof, v0=v0, damping=DAMP)
+    # Aligned meshes put vertices over concave seams as the blocks deform.
+    # Freeze the face during Newton so equal gaps with different normals do
+    # not switch the force across that seam. CCD still sweeps every face.
     contact = DeformableBarrierContact3D(nodes, secondary, faces, np.zeros((0, 2), int),
-                                         dof_per_node=3, dhat=DHAT, kappa=KAPPA)   # vertex-face only
+                                         dof_per_node=3, dhat=DHAT, kappa=KAPPA, pairing="freeze")
     dirich = {int(n) * 3 + c: 0.0 for n in base for c in (0, 1, 2)}
     ops = [grp, inertia, contact]
 

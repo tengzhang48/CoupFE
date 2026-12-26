@@ -17,12 +17,13 @@ together. A passing example qualifies only the formulation and scale it states.
 | Simple rigid contact | `RigidContact` penalty operator | Penetration is controlled by stiffness, not eliminated as a constraint. |
 | Rigid barrier contact | `RigidBarrierContact` plus `max_step` | Requires a feasible start and a driver that honors the collision bound. |
 | 2-D deformable penalty contact | `DeformableContact2D` | Pairing, orientation, and surface exclusions remain model responsibilities. |
-| 2-D or 3-D deformable barrier contact | `DeformableBarrierContact2D` / `DeformableBarrierContact3D` | Current end-to-end demonstrations use implicit dynamics; broad self-contact support is partial. |
-| Smoothed friction on a barrier | `mu` and `friction_eps` on the barrier operators | Regularized stick and lagged/PSD tangent assumptions must be part of the claim. |
-| Return-map or persistent friction | `friction_kt` and, where supported, `friction_persistent` | Support differs between the 2-D and 3-D operators and requires correct commit/pair-transfer logic. |
+| 2-D or 3-D deformable barrier contact | `DeformableBarrierContact2D` / `DeformableBarrierContact3D` | One contact carries at most `kappa * dhat**2`. Current end-to-end demonstrations use implicit dynamics; broad self-contact support is partial. |
+| Coulomb friction on a barrier | `mu` and `friction_kt` (default law) | Stick is elastic with stiffness `friction_kt`, not exact. Start from `mu * lam_ref / eps`. |
+| The same with a stiffness that follows the normal force | `friction_law="coulomb"` and `friction_eps` | A stick cycle with a changing normal force can create a little energy. |
+| Moving rigid wall | `MovingHalfSpace` with `max_speed` or `max_acceleration` | The bound must be true for the whole motion. |
 | Exact-stick research study | `SemismoothFrictionSolver` and the exact-stick examples | Small-scale, linear-bulk or lagged-normal scope; not the general distributed contact path. |
 
-Penalty, barrier, return-map, smoothed, and semismooth formulations are not
+Penalty, barrier, and semismooth formulations are not
 interchangeable. State the model used before comparing iteration counts,
 penetration, slip, or reactions.
 
@@ -36,16 +37,16 @@ penetration, slip, or reactions.
    selected smooth branch.
 3. Do not mutate committed friction state during residual, tangent, line-search,
    or complex-step evaluations. Commit after the caller accepts the step.
-4. Treat state transfer across re-pairing as a physical operation. Project a
-   persistent tangential quantity into the new frame and test dissipation and
-   reversal memory.
+4. Treat state transfer across re-pairing as a physical operation. Turn the
+   carried force with the surface, and test dissipation and reversal memory.
 5. Expose `max_step(U, dU, ...)` for a barrier path. The bound must cover every
    motion applied before residual evaluation, including an inertial predictor
    or moving obstacle.
 
-The current generic Newton and increment drivers do not enforce accepted-step
-history in every path. Check `docs/capabilities.md` before using them with a new
-path-dependent contact state.
+`newton_solve` and the dynamics drivers commit only a converged step. An operator
+that keeps data for one solve, such as frozen pairs, should provide
+`step_state()` and `restore_step_state(state)`, so that a failed attempt leaves
+nothing behind.
 
 ## Search and geometry
 
@@ -64,9 +65,13 @@ Test broad phase and narrow phase separately.
   unsigned and becomes positive again after a vertex crosses a face. Orient the
   deformed normal consistently with the reference facet, evaluate the signed
   normal separation, and include a synthetic below-face broken control.
-- Freeze pairing only when the formulation states that per-step lag. An
-  all-primitive barrier and a closest-feature node-to-segment model have
-  different pairing semantics.
+- Live pairing can make Newton cycle at a concave corner, where two faces are
+  equally close. Pairs are therefore frozen within a solve by default when there
+  is friction. Consider the same without friction for aligned meshes. Frozen
+  pairing changes the force evaluation only; the collision bound checks every
+  feature.
+- Give each separate body its own `body_id` in 2-D. Otherwise a node can pair
+  with a non-adjacent edge of its own body.
 
 The optional numba and LBVH implementations are accelerators, not separate
 oracles. Keep a readable NumPy reference where practical and add parity tests
@@ -91,17 +96,27 @@ Bulk feasibility is separate. A collision-safe step can still invert an
 element; finite-strain applications may need a determinant or strain bound as
 well.
 
+When a contact solve stops, use the reason table in
+[`../docs/convergence.md`](../docs/convergence.md).
+
 ## Friction state and tangents
 
-For smoothed friction, document the smoothing length relative to the expected
-step displacement. Smaller regularization is not automatically more accurate:
-it can make the tangent poorly conditioned and the apparent stick response
-step-size dependent.
+Test both laws in stick and in slip. The checks that find real errors are:
 
-For a return map, test both stick and slip branches, the cone inequality,
-tangent asymmetry where expected, and the transition between branches. For
-persistent finite-sliding state, also test edge crossing, frame rotation,
-reversal, and nonnegative dissipation over a closed loading history.
+- the force after a given path does not depend on the number of steps;
+- a held contact keeps its force when the motion stops;
+- a rigid rotation of both bodies gives no slip and turns the carried force;
+- a node that crosses to the next edge or face keeps its force;
+- a contact that enters during a step counts only the slip after the touch (to first
+  order: the error must go down with the step);
+- with `"coulomb_kt"` a closed stick cycle does no net work, also when the normal force
+  changes (with `"coulomb"` it can create up to `mu dN friction_eps / 2`), and a sliding cycle
+  dissipates `4 mu N (A - s)` for amplitude `A` and elastic slip `s`; and
+- the tangent matches finite differences in stick and in slip. The exact tangent
+  is not symmetric during sliding.
+
+`tests/test_friction_coulomb_2d.py` and `tests/test_friction_coulomb_3d.py`
+contain these checks.
 
 For a global Coulomb-cap claim, recover the tangential reaction from the
 assembled interface result and compare that independent quantity with
@@ -198,6 +213,6 @@ compiled loops help branch-heavy feature geometry; sparse factorization can
 still dominate both. Record hardware, software, solver settings, convergence,
 and the input with any performance number.
 
-The ppf-contact-solver-derived geometry and smoothed-friction work is credited
+The geometry, barrier, and friction work derived from ppf-contact-solver is credited
 in [`NOTICE`](../NOTICE). Preserve that provenance when moving or translating
 the relevant algorithms.

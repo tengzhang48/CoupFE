@@ -2,8 +2,9 @@ CoupFE
 Copyright 2026 Teng Zhang and contributors.
 
 This product includes modified Python/NumPy/numba adaptations of portions of
-ppf-contact-solver, including closest-feature distance, additive continuous
-collision detection, and LBVH structure/query concepts. ppf-contact-solver is
+ppf-contact-solver, including closest-feature distance, the cubic barrier,
+friction, additive continuous collision detection, and LBVH structure/query
+concepts. ppf-contact-solver is
 available at https://github.com/st-tech/ppf-contact-solver and is licensed
 under the Apache License, Version 2.0.
 

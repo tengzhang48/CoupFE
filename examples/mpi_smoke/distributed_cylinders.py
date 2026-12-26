@@ -5,7 +5,7 @@ deformable barrier handle MANY mutually-contacting bodies (not just two blocks)?
 Here a subset of the Abaqus pack's disks (regenerated as F-bar Quad4 disks) is
 subjected to sustained radial confinement so contacts engage; the load is carried only by
 the cross-rank node-to-segment cubic barrier over the UNION of all disk
-boundaries (broad-phase + 1-ring incident exclusion ⇒ convex-disk mutual
+boundaries (`body_id` keeps a disk from meeting its own edges ⇒ mutual
 contact).  No walls/lid (those are not in the distributed path yet — see the
 example README).  All-rubber (one material group) so `element_partition` is clean.
 
@@ -38,6 +38,7 @@ from petsc4py import PETSc
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "compression_cylinders"))
 from build_model import boundary_edges, disk_mesh, extract_geometry  # noqa: E402
+from gates import GapTrajectory  # noqa: E402
 
 from coupfe import neo_hookean_kernel_props  # noqa: E402
 from coupfe.assembly.distributed import element_partition, solve_dynamics_distributed  # noqa: E402
@@ -74,17 +75,14 @@ def build(n_cyl, shrink=0.92, n_ref=3):
             np.array(bedges, int), disk_nodes)
 
 
-def min_cross_disk_gap(pos, disk_nodes):
-    """Smallest surface gap between DIFFERENT disks (circle approx of the deformed
-    disks): for each disk a deformed centroid C and radius R; gap = |C_i-C_j|-R_i-R_j.
-    <0 ⇒ real inter-disk penetration (excludes same-disk probe artifacts)."""
-    C = np.array([pos[dn].mean(0) for dn in disk_nodes])
-    R = np.array([np.linalg.norm(pos[dn] - pos[dn].mean(0), axis=1).max() for dn in disk_nodes])
-    g = np.inf
-    for i in range(len(disk_nodes)):
-        for j in range(i + 1, len(disk_nodes)):
-            g = min(g, float(np.linalg.norm(C[i] - C[j]) - R[i] - R[j]))
-    return g
+def min_cross_disk_gap(nodes, U, bnodes, bedges, body):
+    """Smallest signed distance of a surface node to the surface of ANOTHER disk; negative inside it."""
+    gap = np.inf
+    for disk in np.unique(body):
+        check = GapTrajectory(nodes, bnodes[body[bnodes] == disk], bedges[body[bedges[:, 0]] != disk])
+        check(1, U, 0)
+        gap = min(gap, check.min_gap)
+    return gap
 
 
 def main():
@@ -128,8 +126,14 @@ def main():
                            props=neo_hookean_kernel_props(G, K_BULK),
                            dof_per_node=2, n_svars=0, mcrd=2,
                            n_elem=max(len(my_gm), 1))
+    # body_id: without it a disk's node can pair with a non-adjacent edge of its own disk, whose signed
+    # gap is negative
+    body = np.empty(len(nodes), dtype=int)
+    for i, ids in enumerate(disk_nodes):
+        body[ids] = i
     dc = {"kind": "barrier", "nodes_ref": nodes, "secondary": bnodes, "edges": bedges,
-          "dhat": DHAT, "kappa": KAPPA, "mass": M[0::2]}   # ppf adaptive s=κ+M/d² capacity
+          "dhat": DHAT, "kappa": KAPPA, "body_id": body,
+          "freeze_pairing": True}   # a node between two edges keeps one of them during a solve
 
     U_par, info = solve_dynamics_distributed(
         ndof, my_gm, my_coords, 2, elem.element_rk_batch, {}, M,
@@ -137,9 +141,8 @@ def main():
         pc="lu", solver="superlu_dist", deformable_contact=dc)
 
     if rank == 0:
-        pos = nodes + U_par.reshape(len(nodes), 2)
-        min_gap = min_cross_disk_gap(pos, disk_nodes)
-        penetration_free = min_gap > -1e-3
+        min_gap = min_cross_disk_gap(nodes, U_par, bnodes, bedges, body)
+        penetration_free = min_gap > 0.0
         engaged = min_gap < DHAT                         # informational: a disk pair in contact
         converged = info["rnorm"] < 1e-6 and not info["ksp_diverged"]
         ok = penetration_free and converged  # current-run gate; compare saved U externally

@@ -85,41 +85,19 @@ T_HOLD_MAX = 150.0                # hold cap; the KE gate usually exits sooner
 KE_TOL = 1.0e-8                   # settled when KE < KE_TOL (strain energy ~0.26)
 
 
-class _MovingObstacleContact:
-    """Wrap a RigidContact/RigidBarrierContact and move its obstacle in time.
+class _PlateSchedule:
+    """The top plate's trajectory: ``schedule(t)`` is a point of the plate at time ``t``.
 
-    The wrapped operator's ``obs.p`` is updated from ``motion(t)`` before every
-    residual/tangent/commit call.  ``max_step`` is forwarded unchanged.
+    It is the ``position`` of the plate's ``MovingHalfSpace``, which the contact operators
+    evaluate at the time of every residual, tangent, commit and collision-bound call;
+    ``run_staged`` installs the staged ramp in ``fn``.
     """
 
-    def __init__(self, contact, motion):
-        self.contact = contact
-        self.motion = motion
+    def __init__(self, y0):
+        self.fn = lambda t: np.array([0.0, y0])
 
-    def residual(self, U, state, t, dt):
-        self.contact.obs.p = np.asarray(self.motion(t), dtype=float)
-        return self.contact.residual(U, state, t, dt)
-
-    def tangent(self, U, state, t, dt):
-        self.contact.obs.p = np.asarray(self.motion(t), dtype=float)
-        return self.contact.tangent(U, state, t, dt)
-
-    def commit(self, U, state, t, dt):
-        self.contact.obs.p = np.asarray(self.motion(t), dtype=float)
-        return self.contact.commit(U, state, t, dt)
-
-    def max_step(self, U, dU, t=0.0, dt=None):
-        # The wrapped obstacle must be at the *current* time before the CCD
-        # bound is evaluated; otherwise the predictor/Newton step may be
-        # allowed to jump through the moving plate.
-        self.contact.obs.p = np.asarray(self.motion(t), dtype=float)
-        ms = getattr(self.contact, "max_step", None)
-        if ms is None:
-            return 1.0
-        try:
-            return float(ms(U, dU, t, dt))
-        except TypeError:
-            return float(ms(U, dU, t))
+    def __call__(self, t):
+        return self.fn(t)
 
 
 def _parse_ring(inp_path: str):
@@ -161,8 +139,8 @@ def build_model(contact_kind: str = "penalty"):
     """Build the ring model with the requested contact formulation.
 
     ``contact_kind`` is ``"penalty"`` or ``"barrier"``.  The returned
-    ``moving_top.motion`` is a placeholder (stationary plate); the driver
-    installs the staged schedule.
+    ``plate`` schedule holds a stationary plate; the driver installs the staged
+    ramp in ``plate.fn``.  ``moving_top`` is the top contact operator itself.
     """
     ring_nodes, ring_elems = _parse_ring(_INP)
     view = KernelMeshView(ring_nodes, ring_elems, dof_per_node=2)
@@ -187,10 +165,8 @@ def build_model(contact_kind: str = "penalty"):
 
     if contact_kind == "penalty":
         top_y0 = PLATE_Y0_TOP
-        top_plate = MovingHalfSpace(
-            lambda t: np.array([0.0, top_y0]), [0.0, -1.0],
-            half_width=PLATE_HALF_WIDTH,
-        )
+        plate = _PlateSchedule(top_y0)
+        top_plate = MovingHalfSpace(plate, [0.0, -1.0], half_width=PLATE_HALF_WIDTH)
         contact_top = RigidContact(
             ring_nodes, ring_nodes_idx, top_plate,
             dof_per_node=2, comps=(0, 1), k=PENALTY, mu=MU, k_t=FRICTION_KT,
@@ -206,29 +182,27 @@ def build_model(contact_kind: str = "penalty"):
         # otherwise the barrier's CCD bound collapses to zero on the first step.
         top_y0 = PLATE_Y0_TOP + DHAT
         bot_y0 = PLATE_Y0_BOT - DHAT
-        top_plate = MovingHalfSpace(
-            lambda t: np.array([0.0, top_y0]), [0.0, -1.0],
-            half_width=PLATE_HALF_WIDTH,
-        )
+        plate = _PlateSchedule(top_y0)
+        top_plate = MovingHalfSpace(plate, [0.0, -1.0], half_width=PLATE_HALF_WIDTH)
         bot_plate = HalfSpace(
             [0.0, bot_y0], [0.0, 1.0], half_width=PLATE_HALF_WIDTH
         )
-        nodal_mass = M[ring_nodes_idx * 2]
+        # the pressure-scaled friction law, by name (FRICTION_EPS = its elastic slip at the onset of
+        # sliding); the barrier's capacity is KAPPA*DHAT^2 per node
         contact_top = RigidBarrierContact(
             ring_nodes, ring_nodes_idx, top_plate,
             dof_per_node=2, comps=(0, 1), dhat=DHAT, kappa=KAPPA,
-            mass=nodal_mass, mu=MU, friction_eps=FRICTION_EPS,
+            mu=MU, friction_law="coulomb", friction_eps=FRICTION_EPS,
         )
         contact_bot = RigidBarrierContact(
             ring_nodes, ring_nodes_idx, bot_plate,
             dof_per_node=2, comps=(0, 1), dhat=DHAT, kappa=KAPPA,
-            mass=nodal_mass, mu=MU, friction_eps=FRICTION_EPS,
+            mu=MU, friction_law="coulomb", friction_eps=FRICTION_EPS,
         )
     else:
         raise ValueError("contact_kind must be 'penalty' or 'barrier'")
 
-    moving_top = _MovingObstacleContact(
-        contact_top, lambda t: np.array([0.0, top_y0]))
+    moving_top = contact_top            # the top plate's operator; its plane moves with ``plate``
 
     anchor = np.array([0, 5], dtype=int)
     base_bc = {
@@ -243,6 +217,8 @@ def build_model(contact_kind: str = "penalty"):
         "base_bc": base_bc,
         "contact_top": contact_top,
         "moving_top": moving_top,
+        "plate": plate,
+        "top_plate": top_plate,
         "inertia": inertia,
         "ring_nodes_idx": ring_nodes_idx,
         "equator": 6,
@@ -300,8 +276,9 @@ def run_staged(contact_kind: str = "penalty", *, stages=(1.0, 2.0, 3.0, 4.0),
     top_y0 = m["top_y0"]
 
     # Piecewise-linear plate schedule, built incrementally as holds complete so
-    # the motion is a genuine function of t (the CCD bound sees the plate at
-    # the correct position throughout each ramp).
+    # the motion is a genuine function of t: the plate's MovingHalfSpace takes it
+    # as its trajectory, so the residual, tangent, commit and the collision bound
+    # all see the plate at the time of the call.
     segments = []                     # (t0, y0, t1, y1)
 
     def plate_y(t):
@@ -314,7 +291,11 @@ def run_staged(contact_kind: str = "penalty", *, stages=(1.0, 2.0, 3.0, 4.0),
                 return y0 + (y1 - y0) * (t - t0) / (t1 - t0)
         return segments[-1][3]
 
-    moving_top.motion = lambda t: np.array([0.0, plate_y(t)])
+    m["plate"].fn = lambda t: np.array([0.0, plate_y(t)])
+    # The plate moves at 1/t_ramp_per_unit in each ramp and rests in each hold. The barrier's collision bound
+    # sweeps the plate over each step and needs this speed bound (a moving wall without a bound
+    # raises, since sampling its trajectory can miss a short excursion).
+    m["top_plate"].max_speed = 1.0 / float(t_ramp_per_unit)
 
     U = np.zeros(ndof)
     t = 0.0

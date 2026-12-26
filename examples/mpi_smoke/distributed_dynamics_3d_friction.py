@@ -2,7 +2,7 @@
 
 The 3D analog of `distributed_dynamics_friction.py` (2D) and the frictional sibling of the 3D
 collision capstone `distributed_dynamics_3d_blocks.py`. Two F-bar Hex8 blocks are pressed into light
-contact and the top block is sheared sideways (`+x`); ppf smoothed friction on the 3D tangent plane
+contact and the top block is sheared sideways (`+x`); Coulomb friction on the 3D tangent plane
 (`P = I − n⊗n`) at the cross-rank interface resists the relative sliding of the top block's bottom
 over the bottom block's top. Friction rides the same machinery as 2D — `_DistDeformableContact3D`
 threads `mu` into each rank's owned `DeformableBarrierContact3D` (vertex-face friction on the owned
@@ -29,12 +29,12 @@ from __future__ import annotations
 import sys
 
 import numpy as np
+from gates import GapTrajectory
 from petsc4py import PETSc
 
 from coupfe import neo_hookean_kernel_props
 from coupfe.assembly.distributed import element_partition, solve_dynamics_distributed
 from coupfe.mesh import KernelMeshView
-from coupfe.operators.contact3d import point_triangle_coeff_unclassified
 from coupfe.runtime.compiled_element import CompiledElement, build_element_kernel
 
 _HEX8_FOR = "coupfe/runtime/elements/neo_hookean_hex8_fbar.for"   # scoped F-bar formulation
@@ -44,7 +44,7 @@ DENSITY, GRAV = 1.0, 0.4                # modest gravity: εg = ρgL/G = 0.4 (se
 DHAT, KAPPA = 0.04, 2.0e3              # stiff barrier (inertia regularizes under dynamics)
 GAP0 = 0.5 * DHAT                       # top block starts INSIDE the band → gravity seats it immediately
 MU, SHEAR = 0.8, 0.05                   # friction coefficient; total +x drive (gentle → secondaries stay on the face)
-FRICTION_EPS = 2.0e-3                   # smoothing length for this near-stick study
+FRICTION_EPS = 2.0e-3                   # elastic slip at the onset of sliding; near-stick study
 DT, N_STEPS, DAMP = 0.02, 50, 3.0      # example time-step and damping choices
 
 
@@ -109,17 +109,6 @@ def lumped_mass_hex8(nodes, elems, density, ndof):
     return M
 
 
-def _min_interface_gap(U, nodes, secondary, faces):
-    pos = nodes + U.reshape(len(nodes), 3)
-    g = np.inf
-    for v in secondary:
-        v = int(v)
-        for f in faces:
-            w = point_triangle_coeff_unclassified(pos[v], pos[f[0]], pos[f[1]], pos[f[2]])
-            g = min(g, float(np.linalg.norm(pos[v] - (w[0]*pos[f[0]] + w[1]*pos[f[1]] + w[2]*pos[f[2]]))))
-    return g
-
-
 def main():
     comm = PETSc.COMM_WORLD
     rank, size = comm.getRank(), comm.getSize()
@@ -149,24 +138,25 @@ def main():
         # vertex-face ONLY (flat interface; edge-edge would be slow + degenerate here)
         dc = {"kind": "barrier", "nodes_ref": nodes, "vertices": secondary, "faces": faces,
               "edges": np.zeros((0, 2), int), "dhat": DHAT, "kappa": KAPPA, "mu": mu,
-              "friction_eps": FRICTION_EPS}
+              "friction_law": "coulomb", "friction_eps": FRICTION_EPS, "pairing": "freeze"}
+        gaps = GapTrajectory(nodes, secondary, faces)
         U, info = solve_dynamics_distributed(
             ndof, my_gm, my_coords, 3, elem.element_rk_batch, dirichlet, M,
             dt=DT, n_steps=N_STEPS, damping=DAMP, force=force, tol=1e-7,
-            pc="lu", solver="superlu_dist", deformable_contact=dc)
-        return U, info
+            pc="lu", solver="superlu_dist", deformable_contact=dc, step_callback=gaps)
+        return U, gaps, info
 
-    U_fric, info = run(MU)
-    U_free, _ = run(0.0)
+    U_fric, gaps, info = run(MU)
+    U_free, free_gaps, _ = run(0.0)
 
     if rank == 0:
         # interface slip = mean +x displacement of the secondary (top-block bottom) nodes
         slip_fric = float(np.abs(np.mean(U_fric[secondary * 3 + 0])))
         slip_free = float(np.abs(np.mean(U_free[secondary * 3 + 0])))
-        min_gap = _min_interface_gap(U_fric, nodes, secondary, faces)
+        min_gap = min(gaps.min_gap, free_gaps.min_gap)
         converged = info["rnorm"] < 1e-6 and not info["ksp_diverged"]
         held = slip_fric < 0.7 * slip_free          # friction reduces interface sliding
-        penetration_free = min_gap > 0.0
+        penetration_free = gaps.penetration_free(N_STEPS) and free_gaps.penetration_free(N_STEPS)
         ok = converged and penetration_free and held and slip_free > 1e-3
         if len(sys.argv) > 1:
             np.save(sys.argv[1], U_fric)

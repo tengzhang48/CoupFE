@@ -1,7 +1,7 @@
 """RESEARCH confined-compression workflow inspired by an Abaqus example.
 
 The script regenerates a user-supplied cylinder pack as F-bar Quad4 disks,
-places them in a rigid box, and compacts them with a stepped lid using smoothed
+places them in a rigid box, and compacts them with a stepped lid using Coulomb
 friction and implicit dynamics. The adapted mesh, material, and solver do not
 constitute an Abaqus reproduction.
 
@@ -130,17 +130,21 @@ def main(n_cyl=8):
     # absolute density is irrelevant under dynamic relaxation)
     grav = ConstForce(np.arange(ndof), np.tile([0.0, -3.0], len(nodes)))
 
-    bnodes = pack["bnodes"]; mass_b = nodal[bnodes]
+    bnodes = pack["bnodes"]
     DHAT, KAPPA, FEPS, MU = 0.6, 2.0e2, 5.0e-2, params["mu_fric"]
+    # the pressure-scaled friction law, by name (FEPS = its elastic slip at the onset of sliding; the default
+    # law "coulomb_kt" would need a stick stiffness friction_kt)
     walls = [HalfSpace([xL, yB, 0][:2], [0, 1]),       # floor y=yB
              HalfSpace([xL, yB], [1, 0]),               # left wall x=xL
              HalfSpace([xR, yB], [-1, 0])]              # right wall x=xR
     wall_ops = [RigidBarrierContact(nodes, bnodes, w, dof_per_node=2, comps=(0, 1),
-                                    dhat=DHAT, kappa=KAPPA, mass=mass_b, mu=MU,
+                                    dhat=DHAT, kappa=KAPPA, mu=MU, friction_law="coulomb",
                                     friction_eps=FEPS) for w in walls]
+    # body_id: without it a disk's node pairs with a non-adjacent edge of its own disk, whose signed gap is
+    # negative, so the collision bound allows no step
     cyl_contact = DeformableBarrierContact2D(nodes, bnodes, pack["bedges"], dof_per_node=2,
                                              comps=(0, 1), dhat=DHAT, kappa=KAPPA,
-                                             mass=mass_b, mu=MU, friction_eps=FEPS,
+                                             mu=MU, friction_law="coulomb", friction_eps=FEPS,
                                              body_id=pack["body"])
 
     base_ops = groups + [inertia, grav, cyl_contact, *wall_ops]
@@ -170,7 +174,7 @@ def main(n_cyl=8):
         lid_y = lid_y0 - compress * k / n_lid
         lid = RigidBarrierContact(nodes, bnodes, HalfSpace([xL, lid_y], [0, -1]),
                                   dof_per_node=2, comps=(0, 1), dhat=DHAT, kappa=KAPPA,
-                                  mass=mass_b, mu=MU, friction_eps=FEPS)
+                                  mu=MU, friction_law="coulomb", friction_eps=FEPS)
         U, _ = solve_dynamics(base_ops + [lid], U, ndof, lambda t: {}, dt=0.02, n_steps=10)
         pf, pl, pr, top = pen(U)
         min_pen = min(min_pen, pf, pl, pr, lid_y - top)

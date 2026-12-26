@@ -72,8 +72,8 @@ public CoupFE examples were qualified with Abaqus 2024.
 
 ## Contact lineage: `ppf-contact-solver`
 
-Portions of CoupFE's contact geometry, collision detection, and smoothed
-friction implementation are modified adaptations of Ryoichi Ando's
+Portions of CoupFE's contact geometry, collision detection, cubic
+barrier, and friction implementation are modified adaptations of Ryoichi Ando's
 Apache-2.0-licensed
 [`ppf-contact-solver`](https://github.com/st-tech/ppf-contact-solver). The exact
 file roles, copyright notice, and reproducible upstream commit are recorded in

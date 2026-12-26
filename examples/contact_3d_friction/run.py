@@ -1,14 +1,13 @@
-"""Serial 3D deformable contact + smoothed FRICTION: two soft Hex8 blocks, the top sheared. ``python run.py``.
+"""Serial 3D deformable contact + Coulomb FRICTION: two soft Hex8 blocks, the top sheared. ``python run.py``.
 
 The single-process companion to ``examples/mpi_smoke/distributed_dynamics_3d_friction.py``. Modest
 gravity seats the top **F-bar Hex8** block onto the bottom one (a sustained normal load → a sustained
-barrier normal force ``λ_n``), and the top face is dragged sideways (``+x``). ppf/IPC **smoothed
-friction** on the 3D tangent plane (``P = I − n⊗n``) at the interface resists the slide: with ``μ>0``
-the interface slips noticeably LESS than the frictionless block. Contact runs on the numba narrow-phase
-+ LBVH broad-phase.
+barrier normal force ``λ_n``), and the top face is dragged sideways (``+x``). Coulomb **friction** on the
+3D tangent plane (``P = I − n⊗n``) at the interface resists the slide: with ``μ>0`` the interface slips
+noticeably LESS than the frictionless block. Contact runs on the numba narrow-phase + LBVH broad-phase.
 
-`friction_eps` is chosen on the interface-slip scale so the regularized
-Gauss-Newton tangent remains usable; see `docs/theory/contact_dynamics.md`.
+The run uses the pressure-scaled law by name; `friction_eps` is its elastic slip at the onset of
+sliding. See `docs/theory/contact_dynamics.md`.
 
 Self-check: ``μ>0`` interface slip < 0.7× the frictionless slip (friction acts) AND penetration-free.
 Prints ``OK`` / ``FAIL``.
@@ -139,9 +138,12 @@ def _run(mu, nodes, elems, secondary, faces, base, top_face, top_block):
     M = _lumped_mass(nodes, elems, DENSITY, ndof)
     inertia = InertiaOperator(M, ndof, damping=DAMP)
     gravity = ConstForce(top_block * 3 + 2, -M[top_block * 3 + 2] * GRAV)     # seat the top block
+    # the pressure-scaled law by name (the package default "coulomb_kt" needs friction_kt, e.g. mu*lam_ref/eps)
+    # Both runs use the frozen-face policy. Live closest-face selection at the
+    # aligned meshes' concave seams stalls the frictionless seating step.
     contact = DeformableBarrierContact3D(nodes, secondary, faces, np.zeros((0, 2), int),
                                          dof_per_node=3, dhat=DHAT, kappa=KAPPA, mu=mu,
-                                         friction_eps=FRICTION_EPS)
+                                         pairing="freeze", friction_law="coulomb", friction_eps=FRICTION_EPS)
 
     def dirichlet(frac):                                 # base fixed; top face dragged +x (z,y free)
         d = {int(n) * 3 + c: 0.0 for n in base for c in (0, 1, 2)}
@@ -185,7 +187,7 @@ def run_friction_snapshots():
     slip_fric = float(np.abs(np.mean(U_fric[secondary * 3 + 0])))
     slip_free = float(np.abs(np.mean(U_free[secondary * 3 + 0])))
     held = slip_fric < 0.7 * slip_free
-    penetration_free = min_gap > 0.0
+    penetration_free = min(min_gap, min_gap_free) > 0.0          # both runs
     ok = held and penetration_free and slip_free > 1e-3
 
     def snapshot(mu, displacement, accepted_min_gap, interface_slip):

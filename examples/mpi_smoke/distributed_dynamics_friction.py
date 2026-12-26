@@ -1,6 +1,6 @@
-"""Distributed dynamics, deformable-barrier, and smoothed-friction example. Run under mpirun.
+"""Distributed dynamics, deformable-barrier, and Coulomb-friction example. Run under mpirun.
 
-The last cross-rank contact piece: ppf smoothed friction on the distributed deformable barrier, under
+The last cross-rank contact piece: Coulomb friction on the distributed deformable barrier, under
 dynamics. Friction rides the same machinery — `_DistDeformableContact` threads `mu` into the
 per-rank `DeformableBarrierContact2D` (so each rank's owned secondaries get the friction
 residual/tangent) and advances the step-start friction reference `_x0` in
@@ -26,13 +26,13 @@ from __future__ import annotations
 import sys
 
 import numpy as np
+from gates import GapTrajectory
 from petsc4py import PETSc
 
 from coupfe.assembly.distributed import element_partition, solve_dynamics_distributed
 from coupfe.materials import NeoHookean, _build
 from coupfe.mesh import KernelMeshView
 from coupfe.model import _structured_quad_mesh
-from coupfe.operators.contact import DeformableBarrierContact2D
 from coupfe.operators.inertia import lumped_mass
 from coupfe.runtime.compiled_element import CompiledElement
 
@@ -84,41 +84,27 @@ def main():
         return d
 
     def run(mu):
+        # the pressure-scaled law, by name (the default "coulomb_kt" needs friction_kt)
         dc = {"kind": "barrier", "nodes_ref": nodes, "secondary": secondary, "edges": edges,
-              "dhat": DHAT, "kappa": KAPPA, "mu": mu}
+              "dhat": DHAT, "kappa": KAPPA, "mu": mu, "friction_law": "coulomb"}
+        gaps = GapTrajectory(nodes, secondary, edges)
         U, info = solve_dynamics_distributed(
             ndof, my_gm, my_coords, 2, elem.element_rk_batch, dirichlet, M,
             dt=DT, n_steps=N_STEPS, damping=DAMP, force=force, tol=1e-8,
-            pc="lu", solver="superlu_dist", deformable_contact=dc)
-        return U, info
+            pc="lu", solver="superlu_dist", deformable_contact=dc, step_callback=gaps)
+        return U, gaps, info
 
-    U_fric, info = run(MU)
-    U_free, _ = run(0.0)
+    U_fric, gaps, info = run(MU)
+    U_free, free_gaps, _ = run(0.0)
 
     if rank == 0:
         # interface slip = mean +x displacement magnitude of the secondary (top-block bottom) nodes
         slip_fric = float(np.abs(np.mean(U_fric[secondary * 2 + 0])))
         slip_free = float(np.abs(np.mean(U_free[secondary * 2 + 0])))
-        # penetration-free (μ>0 run)
-        probe = DeformableBarrierContact2D(nodes, secondary, edges, dof_per_node=2,
-                                           dhat=DHAT, kappa=KAPPA)
-        pos = probe._positions_all(U_fric)
-        gaps = []
-        for v in secondary:
-            v = int(v)
-            c = probe._closest_edge(U_fric, pos[v], v)
-            if c is None:
-                continue
-            a, b = c
-            x0, x1 = pos[a], pos[b]
-            e = x1 - x0
-            xi = min(1.0, max(0.0, float((pos[v] - x0) @ e) / float(e @ e)))
-            nrm = np.array([-e[1], e[0]]) / np.sqrt(float(e @ e))
-            gaps.append(float((pos[v] - (x0 + xi * e)) @ nrm))
-        min_gap = min(gaps) if gaps else np.inf
+        min_gap = min(gaps.min_gap, free_gaps.min_gap)
         converged = info["rnorm"] < 1e-7 and not info["ksp_diverged"]
         held = slip_fric < 0.7 * slip_free        # friction reduces interface sliding
-        penetration_free = min_gap > 0.0
+        penetration_free = gaps.penetration_free(N_STEPS) and free_gaps.penetration_free(N_STEPS)
         ok = converged and penetration_free and held and slip_free > 1e-3
         if len(sys.argv) > 1:
             np.save(sys.argv[1], U_fric)

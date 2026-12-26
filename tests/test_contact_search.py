@@ -112,7 +112,7 @@ def test_scales_linearly_not_quadratically():
 def test_penalty_operators_broadphase_equals_bruteforce():
     """The broad-phase penalty operators give the SAME residual as a brute-force band (search_band
     huge) — the spatial hash only prunes, it doesn't change the active set/forces."""
-    from coupfe.operators.contact import DeformableContact2D, SurfaceContact2D
+    from coupfe.operators.contact import DeformableContact2D
 
     # DeformableContact2D: secondary node penetrating a primary edge (g<0)
     X = np.array([[0.5, -0.02], [0.0, 0.0], [1.0, 0.0]])
@@ -123,12 +123,3 @@ def test_penalty_operators_broadphase_equals_bruteforce():
     assert np.array_equal(rbp.gdofs, rbf.gdofs) and np.allclose(rbp.values, rbf.values)
     assert rbp.values.size > 0                                                     # contact active
 
-    # SurfaceContact2D: a vertex penetrating a non-adjacent edge
-    Xs = np.array([[0.5, -0.02], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
-    edges = [[1, 2], [1, 3]]
-    sbp = SurfaceContact2D(Xs, [0, 1, 2, 3], edges, dof_per_node=2, k=1.0e3)
-    sbf = SurfaceContact2D(Xs, [0, 1, 2, 3], edges, dof_per_node=2, k=1.0e3, search_band=1e9)
-    U2 = np.zeros(8)
-    a_bp = sorted(t[1:3] for t in sbp._active(U2))
-    a_bf = sorted(t[1:3] for t in sbf._active(U2))
-    assert a_bp == a_bf                                                            # same active set

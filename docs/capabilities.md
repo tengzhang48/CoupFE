@@ -20,7 +20,7 @@ example; **partial** = implementation exists with a stated limitation;
 | Operator composition and sparse assembly | **yes** | **partial** — dedicated distributed drivers, not the generic serial `Operator` loop |
 | Load-stepped Newton with line search | **yes** | **partial** — history-free, single-field driver |
 | Implicit backward-Euler dynamics | **yes** | **partial** — node-local inertia plus the documented force/contact hooks |
-| Path-dependent element state and accepted-step commit | **partial** — compiled-element evaluation and commit are separate, but generic `newton_solve` has no convergence flag before commit and `solve_increments` is history-free | **no** |
+| Path-dependent element state and accepted-step commit | **partial** — `newton_solve` and the dynamics drivers commit only after convergence and raise `NewtonFailure` otherwise; `solve_increments` is history-free | **partial** — contact state is committed only after convergence; no element state |
 | Coupled/multifield forms | **partial** — public codegen examples and a FieldSplit helper; evidence is formulation-specific | **partial** — preconditioning utility exists, but the generic distributed driver is single-field |
 | Exact affine reduction `U = Pq + U0` | **yes** for quasistatic `newton_solve` and `solve_increments` | **no** |
 | Affine constraints in fixed/adaptive dynamics | **no** — rejected explicitly | **no** |
@@ -32,21 +32,21 @@ example; **partial** = implementation exists with a stated limitation;
 |---|---|---|
 | Rigid penalty contact | **yes**, 2-D and 3-D obstacles | **partial** — node-local rigid path in `solve_distributed` |
 | Return-map Coulomb friction on rigid penalty contact | **yes** | **partial** — node-local rigid path |
-| Rigid cubic barrier and collision step bound | **yes** | **no** |
+| Rigid cubic barrier and collision step bound | **yes**, including walls that move with a stated speed or acceleration bound | **no** |
 | Deformable 2-D penalty contact | **yes** | **partial** — deformable specification in the quasistatic driver |
-| Deformable 2-D cubic barrier | **yes**, including an all-primitive option | **partial** — dynamics path with surface replication |
+| Deformable 2-D cubic barrier | **yes** | **partial** — dynamics path with surface replication |
 | Deformable 3-D vertex-face and edge-edge barrier contact | **yes**; public 3-D block examples are tested | **partial** — cross-rank implementation exists, without a retained final-revision MPI record |
-| Smoothed friction on deformable barrier contact | **yes**, 2-D and 3-D | **partial** — deformable dynamics path |
-| Return-map or persistent friction on deformable contact | **partial** — opt-in modes; support differs between 2-D and 3-D paths | **no** |
+| Coulomb friction with a carried state on barrier contact | **yes**, rigid, 2-D and 3-D; fixed or pressure-scaled stick stiffness | **partial** — deformable dynamics path, 2-D and 3-D |
+| Restart of a frictional run (`friction_state`, `set_friction_state`) | **yes** for the deformable 2-D and 3-D barrier contacts | **no** |
 | Semismooth exact-stick friction | **partial** — small-scale linear-bulk research solver with lagged normal data | **no** general distributed solver |
 | Self-contact | **partial** — 2-D penalty and a focused 3-D barrier operator; no qualified public 3-D end-to-end workflow | **no** |
 | Broad phase | **yes** — spatial hash in 2-D and optional numba LBVH/grid paths in 3-D | **partial** — replicated-surface strategy |
 | GPU contact | **no** | **no** |
 
 The contact implementations cover different mathematical models. A passing
-penalty, barrier, return-map, or semismooth example does not qualify the other
-families. Exact-stick studies are intentionally separate from the smoothed
-barrier/dynamics path.
+penalty, barrier, or semismooth example does not qualify the other
+families. The barrier contacts hold a stick with a finite stick stiffness;
+exact-stick studies are intentionally separate from that path.
 
 ## Native elements and external source export
 

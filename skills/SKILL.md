@@ -60,6 +60,8 @@ not as a substitute for investigating either.
   material-parameter mapping from the implemented tangent before tuning contact
   or solver parameters.
 
+If a solve stops with `NewtonFailure`, follow `docs/convergence.md` before changing a setting.
+
 The math behind it all is in `docs/theory/` (`contact_dynamics.md`, `framework.md`).
 
 ## How to work on the dual-multiplier contact / friction line

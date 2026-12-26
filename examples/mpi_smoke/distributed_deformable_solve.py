@@ -79,7 +79,8 @@ def serial_reference(nodes, elems, secondary, edges, base, top_top, ndof):
     elem = CompiledElement(_build(mat._for, mat._module), props=mat.props,
                            dof_per_node=2, n_svars=0, mcrd=2, n_elem=len(elems))
     group = ElementGroup(elem, nodes, elems, dof_per_node=2)
-    contact = DeformableContact2D(nodes, secondary, edges, dof_per_node=2, k=KC)
+    contact = DeformableContact2D(nodes, secondary, edges, dof_per_node=2, k=KC,
+                                  freeze_pairing=True)
     U, _ = solve_increments([group, contact], np.zeros(ndof), ndof,
                             dirichlet_full(base, top_top), n_steps=N_STEPS)
     return U
@@ -97,18 +98,19 @@ def main():
     elem = CompiledElement(_build(mat._for, mat._module), props=mat.props,
                            dof_per_node=2, n_svars=0, mcrd=2, n_elem=max(len(my_gm), 1))
 
-    dc = {"nodes_ref": nodes, "secondary": secondary, "edges": edges, "k": KC}
+    dc = {"nodes_ref": nodes, "secondary": secondary, "edges": edges, "k": KC,
+          "freeze_pairing": True}
     bc_full = dirichlet_full(base, top_top)
 
     def dirichlet_fn(frac):
         return {g: v * frac for g, v in bc_full.items()}
 
-    # tol 1e-8 (not 1e-9): with KC≫bulk the penalty residual plateaus near the conditioning
-    # floor (active-set re-freezing each iter chatters at the noise level); 1e-8 is converged
-    # for penalty contact and the gathered U still matches the serial oracle to ~1e-10.
+    # The penalty tangent keeps the normal and the contact position fixed, so Newton
+    # converges linearly. At |R| < 1e-8 the solution is still about 1e-7 from the
+    # converged one; 1e-10 brings the two solves within 1e-8 of each other.
     U_par, info = solve_distributed(ndof, my_gm, my_coords, 2, elem.element_rk_batch,
                                     dirichlet_fn, n_steps=N_STEPS, pc="lu",
-                                    solver="superlu_dist", tol=1e-8,
+                                    solver="superlu_dist", tol=1e-10,
                                     deformable_contact=dc)
 
     if rank == 0:
