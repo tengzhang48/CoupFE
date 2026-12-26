@@ -70,8 +70,13 @@ def test_point_triangle_exact_randomized(backend):
         if backend == 'numba':
             from coupfe.operators.contact3d_numba import _vf_branch_nb
             kind, i, j = _vf_branch_nb(p, *tri)
-            assert kind == branch[0]
-            assert (() if kind == 0 else (i, j) if kind == 1 else (i,)) == branch[1]
+            other = kind, (() if kind == 0 else (i, j) if kind == 1 else (i,))
+            if other != branch:
+                # With repeated vertices two features hold the same closest point, and the last bit of the
+                # distance decides. It differs between processors. Both features must then be equally close.
+                assert min(np.linalg.norm(tri[a] - tri[b]) for a, b in ((0, 1), (1, 2), (2, 0))) < 1.e-11
+                wo = c3._vf_weights_on_branch(np.r_[p, tri.ravel()], other)
+                np.testing.assert_allclose(np.linalg.norm(p - wo @ tri), np.linalg.norm(p - w @ tri), rtol=1.e-14)
 
 
 def test_obtuse_counterexample():

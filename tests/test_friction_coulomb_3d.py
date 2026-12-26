@@ -827,7 +827,7 @@ def _random_pairs(kind, rng, n):
 def test_numba_kernels_match_numpy(kind, law):
     """numba against numpy on random pairs (every branch, stick and slip, fresh pairs), both laws: R, the
     committed state (elastic slip, or force for the fixed-stiffness law), and K for the Gauss-Newton, exact normal
-    and exact friction tangents (none skipped)."""
+    and exact friction tangents (none skipped). The limits allow for rounding, as in test_contact_rules_3d.py."""
     X, X0, uel, fresh = _random_pairs(kind, np.random.default_rng(17), 80)
     kt = KT if law == "coulomb_kt" else None
     uel = _st(uel, law)
@@ -837,9 +837,9 @@ def test_numba_kernels_match_numpy(kind, law):
         Rn, Kn, an, un = _kernel(kind, "numpy", X, X0, uel, **kw)
         Rd, Kd, ad, ud = _kernel(kind, "numba", X, X0, uel, **kw)
         assert an.sum() > 20 and np.array_equal(an, ad)
-        assert np.abs(Rn - Rd).max() <= 1e-11 * np.abs(Rn).max()
-        assert np.abs(un - ud).max() <= 1e-11 * scale_state
-        assert np.abs(Kn - Kd).max() <= (1e-9 if (exact or exact_n) else 1e-11) * np.abs(Kn).max()
+        assert np.abs(Rn - Rd).max() <= 1e-9 * np.abs(Rn).max()
+        assert np.abs(un - ud).max() <= 1e-9 * scale_state
+        assert np.abs(Kn - Kd).max() <= 1e-9 * np.abs(Kn).max()
 
 
 def _parity_scene():

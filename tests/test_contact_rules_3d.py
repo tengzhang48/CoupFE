@@ -163,15 +163,16 @@ def _kt_call(kind, dev, X, X0, ft, fresh, exact_n, exact):
 def test_the_fixed_stiffness_law_on_numba_matches_numpy(kind):
     """R, K (Gauss-Newton, exact normal, exact friction) and the committed force of the fixed-stiffness law
     against the numpy kernels, on random pairs at different normal forces, in stick and sliding, fresh pairs
-    included."""
+    included. The limits allow for rounding: the stiff barrier turns 1e-14 in a position into 1e-11 of the force,
+    and the last bits differ between processors."""
     X, X0, ft, fresh = _random_pairs(kind, 120, 11)
     for exact, exact_n in ((False, False), (False, True), (True, False)):
         Rn, Kn, an, fn = _kt_call(kind, "numpy", X, X0, ft, fresh, exact_n, exact)
         Rd, Kd, ad, fd = _kt_call(kind, "numba", X, X0, ft, fresh, exact_n, exact)
         assert an.sum() > 30 and np.array_equal(an, ad)
-        assert np.abs(Rn - Rd).max() <= 1e-11 * np.abs(Rn).max()
-        assert np.abs(fn - fd).max() <= 1e-11 * CAP
-        assert np.abs(Kn - Kd).max() <= (1e-9 if (exact or exact_n) else 1e-11) * np.abs(Kn).max()
+        assert np.abs(Rn - Rd).max() <= 1e-9 * np.abs(Rn).max()
+        assert np.abs(fn - fd).max() <= 1e-9 * CAP
+        assert np.abs(Kn - Kd).max() <= 1e-9 * np.abs(Kn).max()
         R0 = _kt_call(kind, "numpy", X, X0, np.zeros_like(ft), fresh, exact_n, exact)[0]
         lam = np.linalg.norm(R0[:, 0:3] if kind == "vf" else R0[:, 0:3] + R0[:, 3:6], axis=1)
         q = np.linalg.norm(fd, axis=1)
