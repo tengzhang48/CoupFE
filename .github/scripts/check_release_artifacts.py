@@ -397,6 +397,7 @@ PUBLIC_DOC_FILES = {
     "docs/DESIGN.md",
     "docs/api.md",
     "docs/capabilities.md",
+    "docs/convergence.md",
     "docs/install.md",
     "docs/lessons_learned.md",
     "docs/porting.md",

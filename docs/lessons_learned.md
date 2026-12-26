@@ -30,9 +30,9 @@ Every nonlinear trial should start from committed state. An evaluation may
 return trial state, but it must not mutate the committed copy. Rejected Newton
 steps, line-search probes, and individual complex-step columns must not affect
 the next evaluation. A driver for path-dependent models must commit once, after
-the global step is accepted. The current generic drivers do not yet enforce
-that rule in every nonconvergence and multi-increment path; see
-[`capabilities.md`](capabilities.md).
+the global step is accepted. `newton_solve` and the dynamics drivers follow that
+rule: a solve that does not converge raises and commits nothing. The remaining
+limits are in [`capabilities.md`](capabilities.md).
 
 Test state layouts with values that expose ordering errors. Symmetric tensors can
 hide row-major/column-major mistakes; include a non-symmetric tensor state when
@@ -184,7 +184,7 @@ exclusion, and surface-aware penetration. Verify search and narrow-phase
 primitives independently before embedding them in a difficult nonlinear solve.
 
 Friction models are not interchangeable. State clearly whether a path uses a
-smooth rate regularization, a return map, or a multiplier method; document what
+return map, its stick stiffness, or a multiplier method; document what
 is committed across steps and how state is transferred when pairing changes.
 
 ## Design distribution around local work

@@ -50,8 +50,7 @@ evidence boundary.
 - no general CAD, Gmsh, DMPlex, Abaqus-input, or results-file adapter in core;
 - no distributed affine-constraint transform or distributed path-dependent
   element-state commit;
-- the generic `newton_solve` return value has no convergence flag before the
-  driver calls operator commit, and `solve_increments` is history-free;
+- `solve_increments` is history-free;
 - distributed coupled-field and contact coverage is narrower than serial
   coverage;
 - native source-generation geometry support is narrower than the

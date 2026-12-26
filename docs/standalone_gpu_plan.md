@@ -96,8 +96,8 @@ have lifecycles different from bulk quadrature state. Keeping this boundary
 allows bulk kernels to stay simple while contact implementations evolve behind
 the same residual/tangent/commit contract.
 
-Each contact mode needs its own evidence. Penalty, barrier, smoothed friction,
-return-map friction, and multiplier methods have different conditioning,
+Each contact mode needs its own evidence. Penalty, barrier, return-map
+friction, and multiplier methods have different conditioning,
 feasibility, and state semantics. A passing test for one mode cannot qualify
 another.
 

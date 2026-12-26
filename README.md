@@ -69,7 +69,7 @@ The current alpha release includes:
   standard, F-bar and mixed u–p) with cavity pressure/fluid-fill and
   frictionless axisymmetric contact operators;
 - two- and three-dimensional contact building blocks, including barrier search,
-  finite-sliding friction, semismooth exact-stick studies, and passing 3-D
+  Coulomb friction with a carried state, semismooth exact-stick studies, and passing 3-D
   collision/friction examples; and
 - a public test and validation approach built around analytic checks, independent oracles,
   broken controls, and clearly labeled implementation-parity tests.
@@ -158,7 +158,8 @@ CoupFE is an active alpha project and a first public demonstration of this
 architecture, not a claim of complete FE coverage or real-device validation.
 The current, claim-bounded inventory is
 [`docs/capabilities.md`](docs/capabilities.md); the design and public API are in
-[`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/api.md`](docs/api.md).
+[`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/api.md`](docs/api.md). If a solve
+stops with `NewtonFailure`, start from [`docs/convergence.md`](docs/convergence.md).
 
 CoupFE's declarative source-generation code in `coupfe.codegen` was mechanically
 ported from the maintainer's

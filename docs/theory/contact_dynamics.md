@@ -66,41 +66,60 @@ coupled. The committed tangential force is path-dependent state. Re-pairing a
 finite-sliding contact therefore also requires an explicit rule for rotating or
 transferring that state.
 
-The interface separates evaluation and commit, but a driver must still invoke
-commit only after accepting a step. The current generic-driver limitation is
-documented in [`../capabilities.md`](../capabilities.md).
+The interface separates evaluation and commit. The serial and distributed
+drivers commit only after a converged solve; a custom driver must do the same.
 
-## Smoothed barrier friction
+## Coulomb friction on the barrier
 
-The barrier path also offers a smoothed, semi-implicit friction model adapted
-from the IPC/ppf-contact-solver family. Let `x0` be the step-start contact
-configuration, `dx` the relative contact-point displacement, and
-`P = I - n ⊗ n`. With smoothing length `epsilon`,
+The barrier contacts (rigid, 2-D and 3-D) use the same classical law: an elastic
+stick that is carried from step to step and returned to the Coulomb cone. With
+`lambda_n` the barrier's normal force, `P = I - n ⊗ n`, and `ds` the tangential
+slip of the step,
 
 ```text
-lambda = mu lambda_n / max(epsilon, |P dx|),
-R_t    = lambda P dx,
-K_t    = lambda P.
+q_trial = P (Q q_committed + k_t ds)
+stick: |q_trial| <= mu lambda_n  ->  q = q_trial
+slip:  |q_trial| >  mu lambda_n  ->  q = mu lambda_n q_trial / |q_trial|.
 ```
 
-For `|P dx| >= epsilon`, the residual magnitude reaches the Coulomb cap. Below
-that threshold, the model behaves like a regularized tangential spring. The
-implemented tangent holds the normal direction and normal-force magnitude
-fixed and drops their derivatives, producing a symmetric positive-semidefinite
-Gauss–Newton approximation.
+Two choices of the stick stiffness `k_t` are available:
 
-This formulation has useful computational structure but makes explicit
-approximations:
+| `friction_law` | Stick stiffness | Carried state | Property |
+|---|---|---|---|
+| `"coulomb_kt"` (default) | the fixed value `friction_kt` | tangential force | a closed stick cycle does no net work, also when the normal force changes |
+| `"coulomb"` | `mu lambda_n / friction_eps` | elastic slip | the slip at the onset of sliding is always `friction_eps`; a stick cycle in which the normal force changes by `dN` can create up to `mu dN friction_eps / 2` |
 
-- the normal data are lagged within the friction differentiation;
-- exact static stick is replaced by a smoothing-length-dependent creep; and
-- the PSD tangent changes the Newton path relative to the full derivative.
+`friction_kt` is required with `mu > 0`. A useful starting value is
+`mu * lam_ref / eps`, with `lam_ref` a typical normal force of one contact and
+`eps` an elastic slip that is small compared with the sliding of interest.
 
-Accuracy and conditioning therefore depend on time step, smoothing length,
-normal loading, and the problem. Exact-stick questions belong to the separately
-scoped return-map or semismooth studies.
+Four details decide whether the force is right:
 
-The relevant ppf-contact-solver source lineage is Apache-2.0 and identified in
+- **The state is committed with the step.** The force depends on the path, not on
+  the number of steps. A held contact keeps its force when the motion stops.
+- **The slip is objective.** `Q` is the rotation of the surface over the step,
+  interpolated from nodal rotations at the contact point. A rigid rotation of
+  both bodies produces no slip and turns the carried force with the surface.
+- **A new contact starts at the touch.** In the step in which the gap goes from
+  `g0 > dhat` to `g < dhat`, only the fraction `(dhat - g)/(g0 - g)` of the
+  tangential motion counts as slip.
+- **State crosses to the neighbour.** When a node slides from one edge or face to
+  an adjacent one, the carried state goes with it. After lift-off, or on a
+  surface that is not adjacent, the contact is new.
+
+The exact derivative of this law is not symmetric while a contact slides,
+because the friction force follows the normal force. The 2-D deformable contact
+uses it by default, and the 3-D contact offers it as
+`exact_friction_tangent=True`. The 3-D default and the rigid contact use a
+symmetric Gauss–Newton approximation, which changes the Newton path but not the
+converged force.
+
+An earlier per-step smoothed law measured slip from the start of each step and
+carried no state. A held contact then lost its force, and the force depended on
+the step size. It was removed.
+
+The cubic barrier and the collision geometry are adapted from
+ppf-contact-solver, whose Apache-2.0 source lineage is identified in
 [`NOTICE`](../../NOTICE). The corresponding software and method-paper
 citations, including Ryoichi Ando's cubic-barrier paper (DOI
 [`10.1145/3687908`](https://doi.org/10.1145/3687908)) and Li et al.'s
@@ -108,6 +127,18 @@ Incremental Potential Contact paper (DOI
 [`10.1145/3386569.3392425`](https://doi.org/10.1145/3386569.3392425)), are in
 [`CREDITS.md`](../../CREDITS.md). CoupFE adapts selected algorithms rather than
 claiming backend identity.
+
+## Pairing within a step
+
+A node near a concave corner can be equally close to two faces. If the closest
+face is chosen again at every Newton iteration, the contact force can switch
+between two directions and Newton can cycle. With friction the default is
+therefore frozen pairing (`pairing="freeze"` in 3-D, `freeze_pairing=True` in
+2-D): a contact keeps its feature for the whole solve, and a contact that enters
+during the solve keeps the first feature it meets. Pairs are chosen again at the
+commit, and a node that has left its feature's range is paired again at once.
+Without friction the default is live pairing; choose frozen pairing when aligned
+meshes make Newton cycle. The collision bound always checks every feature.
 
 ## Cubic barrier and collision bound
 
@@ -121,7 +152,9 @@ B''(d) = 2 kappa (dhat - d).
 ```
 
 Unlike a logarithmic barrier, this polynomial energy remains finite at zero
-distance. That improves one aspect of conditioning but means the energy alone
+distance. One contact can carry at most `kappa dhat^2`. Choose `kappa` so that
+the expected nodal force is well below this capacity; beyond it the gap
+collapses, the collision bound returns zero and the step fails. The energy alone
 does not enforce nonpenetration.
 
 Feasibility comes from `max_step(u, du)`, which limits an approaching update.
@@ -133,7 +166,17 @@ alpha <= eta [-g0 / (Delta x . n)]
 ```
 
 when `Delta x . n < 0`, with safety factor `eta < 1`. Curved and deformable
-features use additional closest-feature and conservative-advancement checks.
+features use additional closest-feature and conservative-advancement checks. The
+bound is relative to the size of the motion and to `dhat`, so it does not depend
+on the length unit. When no positive step is safe it returns zero, and the solve
+reports `ccd_blocked`.
+
+A moving rigid wall (`MovingHalfSpace`) is evaluated at the time of each call,
+and its friction uses the slip relative to the wall. Over a time step the
+collision bound has to cover the wall's whole motion between two times. Sampling
+a user function can miss a short excursion, so the wall needs a bound on its
+trajectory: `max_speed` or `max_acceleration`. Without one, a time-swept bound
+raises.
 
 A collision-bound claim requires all of the following:
 
@@ -169,11 +212,10 @@ after kinetic energy, inertial/damping forces, the static residual, and the
 quantity of interest satisfy stated tolerances. Repeat with a smaller time step
 or slower ramp before calling the state quasistatic.
 
-The optional gap-dependent stiffness contribution used by some barrier paths
-has the simplified CoupFE form `s = kappa + M/d^2`. It increases capacity as a
-positive gap becomes small, but must be regularized numerically and does not
-replace the collision bound. It is inspired by ppf contact-stiffness ideas; it
-is not a complete reimplementation of every upstream stiffness term.
+A Newton solve that does not converge raises `NewtonFailure` and commits nothing:
+contact, friction, and inertia keep the state of the step start.
+`solve_dynamics` then divides the step in halves (up to `max_halvings` times),
+and `solve_dynamics_adaptive` cuts its step.
 
 ## Three-dimensional deformable contact
 
@@ -193,8 +235,8 @@ LBVH implementation is available, with a uniform-grid fallback. NumPy and
 numba implementations require explicit parity tests before an equivalence or
 performance claim.
 
-`DeformableBarrierContact3D` combines vertex–face and edge–edge contributions
-and supports the scoped smoothed-friction path. Exact vertex/edge coincidences
+`DeformableBarrierContact3D` combines vertex–face and edge–edge contributions,
+both with the friction law above. Exact vertex/edge coincidences
 can be represented by more than one primitive stream and may double-count a
 contribution; this is a documented limitation rather than a general
 deduplication guarantee.
@@ -205,4 +247,4 @@ Primitive derivative tests, serial/numba agreement, and serial/rank agreement
 check implementation properties. They do not independently validate a contact
 model or external benchmark. Use the analytic and example-specific evidence in
 [`../../examples/REFERENCES.md`](../../examples/REFERENCES.md), and keep penalty,
-barrier, smoothed-friction, return-map, and semismooth claims separate.
+barrier, and semismooth claims separate.

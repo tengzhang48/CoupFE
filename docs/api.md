@@ -17,7 +17,7 @@ The following names are exported by `import coupfe`:
 |---|---|
 | Operator contract | `Operator`, `Residual`, `Tangent`, `complex_step_tangent` |
 | Element runtime | `ElementGroup`, `GroupState`, `CompiledElement`, `build_element_kernel` |
-| Assembly and drivers | `assemble_residual`, `assemble_tangent`, `newton_solve`, `solve_increments`, `solve_dynamics`, `solve_dynamics_adaptive`, `InertiaOperator` |
+| Assembly and drivers | `assemble_residual`, `assemble_tangent`, `newton_solve`, `NewtonFailure`, `NewtonSolveInfo`, `solve_increments`, `solve_dynamics`, `solve_dynamics_adaptive`, `InertiaOperator` |
 | Constraints | `ConstraintRelation`, `ConstraintTransform`, `compile_affine_constraints` |
 | Mesh and geometry | `KernelMeshView`, `Circle`, `Sphere`, `Plane`, `uniform_refine_quad`, `check_positive_jacobian` |
 | Declarative setup | `Model`, `Result`, `NeoHookean` |
@@ -52,17 +52,28 @@ order and the number of residual-only trials in the consuming solver.
 
 | Call | Purpose |
 |---|---|
-| `newton_solve(operators, U0, state, ndof, dirichlet, *, t=1, dt=1, rtol=..., maxit=..., constraints=None)` | One Newton solve with line search and operator step bounds. |
+| `newton_solve(operators, U0, state, ndof, dirichlet, *, t=1, dt=1, rtol=..., maxit=..., constraints=None, on_failure="raise", return_info=False)` | One Newton solve with line search and operator step bounds. |
 | `solve_increments(operators, U0, ndof, dirichlet, *, n_steps=4, constraints=None, **newton_kw)` | Quasistatic load increments. Constraint offsets are ramped for a fixed relation set; a callable may provide a non-proportional schedule. |
-| `solve_dynamics(operators, U0, ndof, dirichlet, *, dt, n_steps, constraints=None, **newton_kw)` | Fixed-step implicit backward-Euler dynamics. |
+| `solve_dynamics(operators, U0, ndof, dirichlet, *, dt, n_steps, t0=0, max_halvings=3, constraints=None, **newton_kw)` | Fixed-step implicit backward-Euler dynamics. A step that fails is divided in halves. |
 | `solve_dynamics_adaptive(operators, U0, ndof, dirichlet, *, t_end, dt_init, dt_min=None, dt_max=None, growth=1.2, cut=0.5, maxit=None, constraints=None, **newton_kw)` | Adaptive backward-Euler dynamics with step growth and retry. |
 | `InertiaOperator(mass, ndof, *, u0=None, v0=None, damping=0)` | Lumped-mass inertia and optional mass-proportional damping. |
 
-`newton_solve` returns an iteration count rather than a convergence flag and
-calls each operator's `commit` method after the Newton loop. Callers using
-path-dependent state must independently establish convergence before treating
-that state as accepted. `solve_increments` passes `state=None` at every
-increment and is intended for history-free operators.
+`newton_solve` returns `(U, new_state, iterations)` and calls each operator's
+`commit` only after convergence. Otherwise it raises `NewtonFailure`, whose
+`reason`, `U`, and `info` describe the last accepted iterate, and every operator
+keeps the state of the step start. With `on_failure="return"` it returns that
+iterate instead of raising; add `return_info=True` and check `info.converged`.
+Earlier versions returned and committed the last iterate without a warning, so a
+script whose solves did not converge now stops with an error.
+
+A solve converges when `|R| < rtol |R0|` or `|R| < atol`. The default `atol` of
+`1e-14` can lie below the rounding error of the internal forces, for example with
+a nearly incompressible material. The residual then settles above it and the
+solve fails with `maxit` or `line_search`. Set `atol` a little above that level. For
+other causes see [When a solve does not converge](convergence.md).
+
+`solve_increments` passes `state=None` at every increment and is intended for
+history-free operators.
 
 Dynamic relaxation can be used to approach a quasistatic equilibrium when the
 loading protocol includes a hold/settle stage and the final state satisfies
@@ -305,6 +316,10 @@ The optional PETSc/MPI calls live in `coupfe.assembly.distributed`:
 `solve_distributed` accepts optional node-local rigid penalty contact and
 cross-rank deformable-contact specifications. `solve_dynamics_distributed`
 accepts optional force, Robin, pressure, and deformable-contact specifications.
+A `"barrier"` contact specification takes the keys `"mu"`, `"friction_kt"`,
+`"friction_law"`, and `"friction_eps"` with the meaning given under
+[Contact APIs](#contact-apis). A step that does not converge raises
+`NewtonFailure` on every rank before any state is committed.
 See the function signatures and `examples/mpi_smoke/` for the complete argument
 shape.
 
@@ -322,17 +337,46 @@ not supported.
 
 Rigid obstacles and 2-D contact live in `coupfe.operators.contact`:
 
-- `HalfSpace`, `Sphere`, `MovingHalfSpace`, `MovingSphere`;
+- `HalfSpace`, `Sphere`, and `MovingHalfSpace(position, normal, *, max_speed=None,
+  max_acceleration=None, ...)`; a moving wall needs one of the two bounds for a
+  time-swept collision bound;
 - `RigidContact` for penalty contact with optional return-map friction;
 - `RigidBarrierContact` for cubic-barrier contact and collision step bounds;
-- `SurfaceContact2D` and `DeformableContact2D` for penalty contact; and
-- `DeformableBarrierContact2D` for deformable barrier contact with optional
-  smoothed, return-map, or persistent friction modes.
+- `DeformableContact2D` for penalty contact; and
+- `DeformableBarrierContact2D` for deformable barrier contact.
 
 `DeformableBarrierContact3D` lives in `coupfe.operators.contact3d` and supports
 vertex-face and edge-edge contact. Optional numba acceleration has a NumPy
 fallback. `candidate_pairs(...)` in `coupfe.operators.contact_search` provides
 the 2-D broad-phase candidate map.
+
+The barrier contacts share these friction arguments:
+
+| Argument | Meaning |
+|---|---|
+| `mu` | Coulomb coefficient; `0` means no friction. |
+| `friction_kt` | Fixed stick stiffness per contact. Required with `mu > 0` for the default law `"coulomb_kt"`. Start from `mu * lam_ref / eps`. |
+| `friction_law` | `"coulomb_kt"` (default) or `"coulomb"`, the pressure-scaled law. |
+| `friction_eps` | Elastic slip at the onset of sliding, for `"coulomb"` only. |
+| `exact_friction_tangent` (deformable) | Full derivative of the friction force. It is not symmetric during sliding. Default: on in 2-D, off in 3-D. |
+| `freeze_pairing` (deformable), `pairing` (3-D) | Keep each contact's feature during a solve. Default: on with friction, off without. |
+
+The friction state belongs to the contact operator. For a restart of a run with
+deformable barrier contact, save `friction_state()` with the displacements and pass it to
+`set_friction_state(state)` of a new operator of the same model.
+
+Changes for existing code:
+
+| Earlier call | Now |
+|---|---|
+| `mu=...` without a stick stiffness (per-step smoothed law) | Give `friction_kt`, or `friction_law="coulomb"` with `friction_eps`. |
+| `friction_persistent=...` | Remove it. Every law carries its state. |
+| `mass=...` (stiffness `kappa + M/d^2`) | Remove it and size `kappa` so that `kappa * dhat**2` exceeds the nodal contact force. |
+| `all_primitive=True` | Removed. Use the default closest-feature contact. |
+| `SurfaceContact2D`, `MovingSphere` | Removed. Use `DeformableContact2D` and `MovingHalfSpace`. |
+| A `MovingHalfSpace` without a bound | Add `max_speed` or `max_acceleration`. |
+
+These options raise an error; none is ignored.
 
 Small-scale exact-stick research calls live in
 `coupfe.operators.contact_semismooth`:

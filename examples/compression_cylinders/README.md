@@ -77,7 +77,7 @@ quantitative or general “no locking” claim.
   boundary nodes/edges. Per-node body identifiers exclude same-cylinder edges;
   broad-phase and incident-feature rules handle the remaining candidate set.
   A `RigidBarrierContact` represents each wall and the lid. The study uses
-  ppf-inspired smoothed friction with μ = 0.1.
+  Coulomb friction with a carried state and μ = 0.1.
 - **Driver:** implicit `solve_dynamics` (backward Euler) as a research workflow;
   this does not establish that a quasistatic formulation cannot converge.
 
