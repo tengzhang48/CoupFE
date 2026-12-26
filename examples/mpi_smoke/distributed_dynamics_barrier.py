@@ -120,10 +120,9 @@ def main():
         engaged = gaps.min_distance < DHAT
         converged = info["rnorm"] < 1e-7 and not info["ksp_diverged"]
         # Current-run gate = positive gap + engagement + convergence. The serial number is a SANITY
-        # check, not an exact gate: the distributed driver is ppf-style (CCD bound, no residual
-        # backtracking) while serial newton_solve backtracks, so two valid backward-Euler
-        # trajectories drift over the steps. Saved U can be compared across rank counts in an
-        # external, same-revision qualification run.
+        # check, not an exact gate: the two drivers stop Newton at different residuals and have
+        # different linear solvers, so the trajectories drift apart a little over the steps. Saved U
+        # can be compared across rank counts in an external, same-revision qualification run.
         ok = penetration_free and engaged and converged
         if len(sys.argv) > 1:
             np.save(sys.argv[1], U_par)

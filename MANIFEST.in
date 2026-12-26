@@ -47,6 +47,7 @@ include tests/test_contact_entry.py
 include tests/test_contact_equilibrium.py
 include tests/test_contact_friction_tangent_2d.py
 include tests/test_contact_geometry_3d.py
+include tests/test_contact_limits.py
 include tests/test_contact_operator_solves.py
 include tests/test_contact_pairing_2d.py
 include tests/test_contact_pairing_3d.py
@@ -56,6 +57,7 @@ include tests/test_friction_coulomb_3d.py
 include tests/test_friction_restart_2d.py
 include tests/test_moving_wall_bound.py
 include tests/test_moving_wall_driver.py
+include tests/test_mpi_smoke_gates.py
 include tests/test_newton_atol.py
 include tests/test_newton_failure.py
 include tests/test_newton_step_state.py

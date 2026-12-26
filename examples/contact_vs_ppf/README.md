@@ -36,8 +36,8 @@ GPU and CPU hardware, parameters, raw logs, and output hashes. Do not infer a
 quantitative match from the different observables in the table above.
 
 The friction laws differ. The external solver measures slip from the start of each
-step. CoupFE carries an elastic stick force from step to step and returns it to
-the Coulomb limit. Neither is an exact-stick reference near the transition. Clean qualitative controls are a clearly subcritical
+step. CoupFE carries an elastic slip from step to step and limits it to
+`friction_eps`, so the force stays within the Coulomb limit. Neither is an exact-stick reference near the transition. Clean qualitative controls are a clearly subcritical
 case, a frictionless case, and non-penetration. Report the observed values only
 from a retained rerun.
 

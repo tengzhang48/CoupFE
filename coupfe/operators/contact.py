@@ -47,10 +47,23 @@ KT_REQUIRED_MSG = ("friction (mu > 0) needs friction_kt, the fixed stick stiffne
                    "at the onset of sliding; or friction_law='coulomb' for the pressure-scaled law")
 
 
-def _friction_law_choice(mu, friction_law, friction_kt):
+def _check_barrier_inputs(dhat, kappa, mu, eta=0.9):
+    """The numbers of a barrier contact, checked where the operator is built. A NaN or a wrong sign would
+    otherwise switch contact, friction or the collision bound off without a message."""
+    if not 0.0 < dhat < np.inf:
+        raise ValueError(f"dhat (the contact band) must be > 0 and finite, got {dhat!r}")
+    if not 0.0 <= kappa < np.inf:
+        raise ValueError(f"kappa (the barrier stiffness) must be finite and >= 0, got {kappa!r}")
+    if not 0.0 <= mu < np.inf:
+        raise ValueError(f"mu (the friction coefficient) must be finite and >= 0, got {mu!r}")
+    if not 0.0 < eta <= 1.0:
+        raise ValueError(f"eta (the share of the way to a collision) must be in (0, 1], got {eta!r}")
+
+
+def _friction_law_choice(mu, friction_law, friction_kt, friction_eps):
     """The friction law of the 2D and rigid operators: ``"coulomb_kt"`` (the default; with friction
-    it needs ``friction_kt > 0``) or ``"coulomb"`` (the pressure-scaled law, by explicit name, without
-    ``friction_kt``). Returns ``(law, k_t or None)``."""
+    it needs ``friction_kt > 0``) or ``"coulomb"`` (the pressure-scaled law, by explicit name, with
+    ``friction_eps > 0`` and without ``friction_kt``). Returns ``(law, k_t or None)``."""
     law = "coulomb_kt" if friction_law is None else friction_law
     if law not in ("coulomb", "coulomb_kt"):
         raise ValueError(f"friction_law {law!r}: only 'coulomb_kt' (the default) and 'coulomb' exist; "
@@ -58,12 +71,24 @@ def _friction_law_choice(mu, friction_law, friction_kt):
     kt = None if friction_kt is None else float(friction_kt)
     if law == "coulomb" and kt is not None:
         raise ValueError("friction_law 'coulomb' does not use friction_kt (that is the law 'coulomb_kt')")
-    if mu > 0.0 and law == "coulomb_kt":
-        if kt is None:
+    if kt is not None and not 0.0 < kt < np.inf:
+        raise ValueError("friction_kt (the fixed stick stiffness, force/length) must be > 0 and finite")
+    if mu > 0.0:
+        if law == "coulomb_kt" and kt is None:
             raise ValueError(KT_REQUIRED_MSG)
-        if not kt > 0.0:
-            raise ValueError("friction_kt (the fixed stick stiffness, force/length) must be > 0")
+        if law == "coulomb" and not 0.0 < friction_eps < np.inf:
+            raise ValueError("friction_eps (the elastic slip at the onset of sliding) must be > 0 and finite")
     return law, kt
+
+
+def _check_obstacle(n, half_width, thickness, constraint_tol):
+    """Settings shared by the rigid obstacles (``n`` None for a sphere)."""
+    if half_width is not None and (len(n) != 2 or not half_width > 0.0):
+        raise ValueError("half_width describes a strip in 2D: it needs a 2D normal and a value > 0")
+    if thickness is not None and not thickness >= 0.0:
+        raise ValueError(f"thickness must be >= 0, got {thickness!r}")
+    if not 0.0 <= constraint_tol < 1.0:
+        raise ValueError(f"constraint_tol (a share of dhat) must be in [0, 1), got {constraint_tol!r}")
 
 
 class HalfSpace:
@@ -92,11 +117,15 @@ class HalfSpace:
                  thickness=None, constraint_tol=0.01):
         self.p = np.asarray(point, dtype=float)
         n = np.asarray(normal, dtype=float)
-        self.n = n / np.linalg.norm(n)
+        norm = np.linalg.norm(n)
+        if n.ndim != 1 or not 0.0 < norm < np.inf:
+            raise ValueError("a HalfSpace needs a finite nonzero normal vector")
+        self.n = n / norm
         self.half_width = (None if half_width is None else float(half_width))
         self.kinematic = bool(kinematic)
         self.thickness = (None if thickness is None else float(thickness))
         self.constraint_tol = float(constraint_tol)
+        _check_obstacle(self.n, self.half_width, self.thickness, self.constraint_tol)
         if self.half_width is not None:
             # 2D tangent perpendicular to the normal (either sign works for projection).
             self._t = np.array([-self.n[1], self.n[0]], dtype=float)
@@ -215,7 +244,9 @@ class MovingHalfSpace(HalfSpace):
     A sweep over physical time requires ``max_acceleration`` (an upper bound on the norm of
     the trajectory's acceleration) or ``max_speed`` (a Lipschitz bound for position, also suitable
     for piecewise-linear motion). Each bound must hold over the whole swept interval. Use
-    ``max_acceleration=0`` for affine motion and ``max_speed=0`` for stationary motion.
+    ``max_acceleration=0`` for affine motion and ``max_speed=0`` for stationary motion. A speed alone
+    does not tell whether the wall comes closer or moves away. With ``max_speed`` only, the sweep
+    therefore lets a node lose up to half of its gap when that half lies below the gap floor.
     Instantaneous evaluations and fixed-time Newton increments only need ``position(t)``.
     """
 
@@ -232,6 +263,7 @@ class MovingHalfSpace(HalfSpace):
         self.kinematic = bool(kinematic)
         self.thickness = (None if thickness is None else float(thickness))
         self.constraint_tol = float(constraint_tol)
+        _check_obstacle(self.n, self.half_width, self.thickness, self.constraint_tol)
         for name, value in (("max_acceleration", max_acceleration), ("max_speed", max_speed)):
             value = None if value is None else float(value)
             if value is not None and not 0.0 <= value < np.inf:
@@ -290,6 +322,8 @@ class MovingHalfSpace(HalfSpace):
         floor = self._sweep_floor(start, gap_floor)
         if np.any(floor <= 0.0):
             return 0.0
+        if acceleration is None and speed > 0.0:          # no direction known: see the class docstring
+            floor = np.minimum(floor, 0.5 * self._sweep_floor(start, np.inf))
         # For a segment of duration h, acceleration gives chord error <= A*h²*s(1-s)/2.
         # Speed gives <= 2*V*h*s(1-s) by bounding the distances to both endpoints.
         # Drop (1-s) to keep the enclosure linear in local time s.
@@ -738,10 +772,13 @@ class RigidBarrierContact:
         if mass is not None:
             raise ValueError(MASS_REMOVED_MSG)
         self.mu = float(mu)
-        self.friction_law, self.friction_kt = _friction_law_choice(self.mu, friction_law, friction_kt)
         self.friction_eps = float(friction_eps)
-        if self.mu > 0.0 and self.friction_law == "coulomb" and not self.friction_eps > 0.0:
-            raise ValueError("friction_eps (the elastic slip at the onset of sliding) must be > 0")
+        self.friction_law, self.friction_kt = _friction_law_choice(self.mu, friction_law, friction_kt,
+                                                                   self.friction_eps)
+        _check_barrier_inputs(float(dhat), float(kappa), self.mu, float(eta))
+        if elastic_op is not None and not ppf_norm:
+            raise ValueError("elastic_op needs ppf_norm=True: it adds a stiffness (force/length) to kappa, which "
+                             "has these units only in the normalized barrier")
         self.X = np.asarray(nodes_ref, dtype=float)
         self.cn = np.asarray(contact_nodes, dtype=int)
         self.obs = obstacle
@@ -756,7 +793,7 @@ class RigidBarrierContact:
         self.dim = len(self.comps)
         self.gd = self.cn[:, None] * self.dpn + self.comps[None, :]
         self.ndof = (ndof if ndof is not None
-                     else int(self.gd.max()) + 1)
+                     else int(self.gd.max(initial=-1)) + 1)
         # friction state at the last commit (mu = 0: unused): the contact-node positions (the slip origin), the
         # time (the obstacle's state then; None before the first commit), and per node the force ("coulomb_kt")
         # or the elastic slip ("coulomb")
@@ -803,7 +840,7 @@ class RigidBarrierContact:
         stiff_k = None
         if self.elastic_op is not None and U is not None:
             d = np.real(self.obs.gap(x, t))
-            active = d < self.dhat
+            active = (d < self.dhat) & self._facing(d)
             if active.any():
                 normals = np.real(self.obs.normal(x[active], t))
                 K_el = self._elastic_normal_stiffness(U, state, t, dt, active, normals)
@@ -847,9 +884,16 @@ class RigidBarrierContact:
             self._t0 = t                              # the obstacle's state at the commit
         return state                                  # otherwise stateless
 
+    def _facing(self, d):
+        """Nodes that the obstacle acts on: all, or for a shell those not deeper than its ``thickness``."""
+        thickness = getattr(self.obs, 'thickness', None)
+        return np.ones(np.shape(d), dtype=bool) if thickness is None else d > -float(thickness)
+
     def is_separated(self, U, t):
-        """Whether all barrier nodes have strictly positive physical gaps at time ``t``."""
-        return bool(np.all(self.obs.gap(self._positions(U), t) > 0.0))
+        """Whether all barrier nodes have strictly positive physical gaps at time ``t`` (nodes that passed
+        through a shell with ``thickness`` left out)."""
+        d = np.real(self.obs.gap(self._positions(U), t))
+        return bool(np.all((d > 0.0) | ~self._facing(d)))
 
     def max_step(self, U, dU, t=None, dt=None):
         """Bound the fraction of ``U + α dU`` before reaching the gap floor.
@@ -858,9 +902,18 @@ class RigidBarrierContact:
         A node already below the floor may move away. With ``t`` and ``dt``, sweep a translating
         half-space along ``t - dt + α dt`` using its :class:`MovingHalfSpace` trajectory settings.
         Without ``dt``, hold the obstacle at ``t``. ``eta`` backs off from a detected crossing.
+        Nodes that passed through a shell (``thickness``) are free. A non-finite step gives 0.
         """
         x = self._positions(U)
         dx = np.asarray(dU, dtype=float)[self.gd]         # (n_cn, dim) contact-node increment
+        if not (np.all(np.isfinite(dx)) and np.all(np.isfinite(x))):
+            return 0.0
+        if getattr(self.obs, 'thickness', None) is not None:
+            start_time = t if (t is None or dt is None) else t - dt
+            facing = self._facing(np.real(self.obs.gap(x, start_time)))
+            x, dx = x[facing], dx[facing]
+            if len(x) == 0:
+                return 1.0
         gap_floor = 1.0e-3 * self.dhat
         if getattr(self.obs, 'kinematic', False):
             gap_floor = max(gap_floor, getattr(self.obs, 'constraint_tol', 0.01) * self.dhat)
@@ -1132,15 +1185,18 @@ def _entry_weight(xs0, xa0, xb0, br, gap, dhat):
     Interpolate the endpoint gaps to get ``1 - tau`` with ``tau = (g0 - dhat)/(g0 - g)``
     clipped to [0, 1] when the step-start segment gap ``g0`` exceeds ``dhat``. Otherwise use 1.
     Scaling the whole-step slip by this fraction approximates the slip accumulated after entry.
-    One-step force errors on curved paths reached 0.19–0.21 N in the round 2–3 checks, and a
+    On a curved path the error in one step can be as large as the friction force itself, and a
     rotating edge can give the wrong slip sign. The approximation converges as the step shrinks.
-    Use small steps through contact entry. Complex-safe in ``gap``.
+    Use small steps through contact entry. ``g0`` is signed where the foot lies inside the segment: a
+    node that starts behind the edge is not entering from outside. Complex-safe in ``gap``.
     """
     e0 = xb0 - xa0                                      # g0: step-start distance to the SEGMENT (real)
     L2 = e0[:, 0] ** 2 + e0[:, 1] ** 2
     xi0 = np.clip(((xs0 - xa0) * e0).sum(axis=1) / np.where(L2 > 0.0, L2, 1.0), 0.0, 1.0)
     r0 = xs0 - (xa0 + xi0[:, None] * e0)
     g0 = np.sqrt(r0[:, 0] ** 2 + r0[:, 1] ** 2)
+    behind = (xi0 > 0.0) & (xi0 < 1.0) & (e0[:, 0] * r0[:, 1] - e0[:, 1] * r0[:, 0] < 0.0)
+    g0 = np.where(behind, -g0, g0)
     den = g0 - gap
     tau = np.where(np.real(g0) > dhat, (g0 - dhat) / np.where(np.real(den) > 0.0, den, 1.0), 0.0)
     tau = np.where(np.real(tau) < 0.0, 0.0, np.where(np.real(tau) > 1.0, 1.0, tau))
@@ -1271,6 +1327,15 @@ def deformable_barrier_eval(Xs, Xa, Xb, *, dhat, kappa, mass=None,
             raise ValueError(REMOVED_FRICTION_MSG)
         if friction_kt is None and not eps > 0.0:
             raise ValueError("eps (the elastic slip at the onset of sliding) must be > 0")
+        if return_uel if friction_kt is not None else return_ft:
+            raise ValueError("the committed state is the force (return_ft) with friction_kt and the elastic slip "
+                             "(return_uel) without it")
+        if Xa0 is None or Xb0 is None:
+            raise ValueError("friction needs the step-start positions Xs0, Xa0 and Xb0")
+        name, carried = ("uel_prev", uel_prev) if friction_kt is None else ("ft_prev", ft_prev)
+        if np.shape(carried) != (n_pair,):
+            raise ValueError(f"{name} has shape {np.shape(carried)}, expected ({n_pair},): one number per pair, along "
+                             "the edge")
     R = np.zeros((n_pair, 6))
     K = np.zeros((n_pair, 6, 6))
     d, xi, n_all, _e, _r, _L, _L2 = _seg_kinematics(Xs, Xa, Xb)
@@ -1329,7 +1394,8 @@ def deformable_barrier_eval(Xs, Xa, Xb, *, dhat, kappa, mass=None,
         ds, tvec = _objective_slip(xsa, xaa, xba, xs0, xa0, xb0, xia, na,
                                    theta=None if th_a is None else _foot_rotation(th_a, xia))
         # a new contact starts with no carried slip and counts only the part of this step after it touched
-        ds = np.where(fr_a, _entry_weight(xs0, xa0, xb0, br, gap[active], dhat) * ds, ds)
+        we = np.where(fr_a, _entry_weight(xs0, xa0, xb0, br, gap[active], dhat), 1.0)
+        ds = we * ds
         # J = [I, -(1-ξ)I, -ξI] (n_act, 2, 6); P = t⊗t (the 2D tangent projector)
         n_act = xsa.shape[0]
         eye = np.eye(2)
@@ -1355,7 +1421,7 @@ def deformable_barrier_eval(Xs, Xa, Xb, *, dhat, kappa, mass=None,
                     Ka[:, :, j] += _coulomb_friction_force_cs(Xp, X06, br, dhat, kappa, mu, eps,
                                                               ua, fr_a, slide, th_a).imag / hcs
             else:                                        # stick: the spring on t; sliding: no stiffness along t
-                Ka += np.where(slide, 0.0, lam)[:, None, None] * JPJ
+                Ka += np.where(slide, 0.0, we * lam)[:, None, None] * JPJ
             if return_uel:                                # the new committed elastic slip (capped at ε)
                 uel_commit[active] = np.where(slide, eps * np.sign(us), us)
         else:
@@ -1375,7 +1441,7 @@ def deformable_barrier_eval(Xs, Xa, Xb, *, dhat, kappa, mass=None,
                     Ka[:, :, j] += _kt_friction_force_cs(Xp, X06, br, dhat, kappa, mu, friction_kt, fp, fr_a,
                                                          stick, sgn, th_a).imag / hcs
             else:                                        # stick: k_t along t; sliding: none along t
-                Ka += np.where(stick, friction_kt, 0.0)[:, None, None] * JPJ
+                Ka += np.where(stick, we * friction_kt, 0.0)[:, None, None] * JPJ
             if return_ft:
                 ft_commit[active] = ft                        # the new committed friction force
 
@@ -1486,7 +1552,7 @@ class DeformableBarrierContact2D:
                              "state across steps; choose the law with friction_law")
         self.X = np.asarray(nodes_ref, dtype=float)
         self.sec = np.asarray(secondary_nodes, dtype=int)
-        self.edges = np.asarray(primary_edges, dtype=int)
+        self.edges = np.asarray(primary_edges, dtype=int).reshape(-1, 2)
         # Per-node body id for MULTI-BODY / self-contact use: a node must not contact
         # any edge of its OWN body, not just its incident (1-ring) edges. Without it,
         # the closest non-incident edge can be a NON-ADJACENT edge of the same body,
@@ -1502,7 +1568,9 @@ class DeformableBarrierContact2D:
         self.mass = None                                      # the mass stiffening was removed
         self.mu = float(mu)
         self.friction_eps = float(friction_eps)
-        self.friction_law, self.friction_kt = _friction_law_choice(self.mu, friction_law, friction_kt)
+        self.friction_law, self.friction_kt = _friction_law_choice(self.mu, friction_law, friction_kt,
+                                                                   self.friction_eps)
+        _check_barrier_inputs(self.dhat, self.kappa, self.mu, self.eta)
         # exact friction tangent: the default with friction (unsymmetric → direct solver);
         # False = the Gauss-Newton friction tangent. See deformable_barrier_eval.
         self.exact_friction_tangent = (self.mu > 0.0 if exact_friction_tangent is None
@@ -1689,7 +1757,8 @@ class DeformableBarrierContact2D:
         a, b = self._pair_nodes(gd)
         prev = self._ab_commit[seci]
         same = (prev[:, 0] == a) & (prev[:, 1] == b)
-        reversed_ = ((prev[:, 0] == a) | (prev[:, 1] == b)) & ~same
+        opposite = (prev[:, 0] == b) & (prev[:, 1] == a)      # the same edge, listed the other way
+        reversed_ = ((prev[:, 0] == a) | (prev[:, 1] == b) | opposite) & ~same
         chained = (prev[:, 1] == a) | (prev[:, 0] == b)
         fresh = (prev[:, 0] < 0) | ~(same | reversed_ | chained)
         return state[seci] * np.where(reversed_, -1.0, 1.0), fresh
@@ -1791,22 +1860,30 @@ class DeformableBarrierContact2D:
         self._frozen_topo = (None if state is None else {k: list(v) for k, v in state.items()})
 
     def friction_state(self):
-        """The friction state carried between steps, for checkpoints: the slip origin ``x0``
+        """The friction state carried between steps, for checkpoints: the friction ``law``, the slip origin ``x0``
         (positions at the last commit), the carried elastic slip ``uel`` or force ``ft``, and the edge of each
         secondary at the last commit. A restart of a frictional run restores it with :meth:`set_friction_state`;
         committing a new operator at the restart state instead counts the whole motion since the reference as one
         slip step. The contacts of the reference configuration are recorded first if no evaluation has done it yet."""
         if self._init_contact_edges_pending:
             self._record_reference_contacts()
-        return dict(x0=self._x0.copy(), uel=self._uel.copy(), ft=self._ft.copy(), ab_commit=self._ab_commit.copy())
+        return dict(law=self.friction_law, x0=self._x0.copy(), uel=self._uel.copy(), ft=self._ft.copy(),
+                    ab_commit=self._ab_commit.copy())
 
     def set_friction_state(self, st):
-        """Restore a committed checkpoint and seed the pairing from its positions."""
+        """Restore a committed checkpoint and seed the pairing from its positions. The checkpoint must come from
+        the same friction law and the same mesh, and contain finite numbers."""
+        if st["law"] != self.friction_law:
+            raise ValueError(f"friction state uses law {st['law']!r}, expected {self.friction_law!r}")
         restored = []
         for key, cur in (("x0", self._x0), ("uel", self._uel), ("ft", self._ft), ("ab_commit", self._ab_commit)):
             value = np.array(st[key], dtype=cur.dtype)
             if value.shape != cur.shape:
                 raise ValueError(f"friction state '{key}' has shape {value.shape}, expected {cur.shape}")
+            if not np.all(np.isfinite(np.asarray(st[key], dtype=float))):
+                raise ValueError(f"friction state '{key}' contains a number that is not finite")
+            if key == "ab_commit" and np.any((value < -1) | (value >= len(self.X))):
+                raise ValueError("friction state 'ab_commit' contains an invalid node index")
             restored.append(value)
         frozen = self._frozen_at(restored[0])
         self._x0, self._uel, self._ft, self._ab_commit = restored
@@ -1825,10 +1902,13 @@ class DeformableBarrierContact2D:
         an edge the secondary could *cross this step*, so the candidate band includes the per-step
         reach (``reach`` = max nodal displacement; relative approach ≤ 2·reach). Each secondary is
         CCD-checked against *all* its candidate edges (not just the closest — a correctness upgrade),
-        and the safety net reuses the same candidate set (valid since nodes move ≤ reach for α≤1)."""
+        and the safety net reuses the same candidate set (valid since nodes move ≤ reach for α≤1).
+        A step or a position that is not finite gives 0."""
         dU = np.asarray(dU, dtype=float)
         if len(self._involved):
             du_inv = dU[self._involved[:, None] * self.dpn + self.comps[None, :]]
+            if not (np.all(np.isfinite(du_inv)) and np.all(np.isfinite(self._positions_all(U)[self._involved]))):
+                return 0.0
             reach = float(np.max(np.sqrt(np.sum(du_inv * du_inv, axis=-1))))
         else:
             reach = 0.0
@@ -1868,7 +1948,7 @@ class DeformableBarrierContact2D:
     @staticmethod
     def _first_crossing(A, B, C, e0, de, r0, dr):
         """Smallest ``α∈(0,1]`` root of ``Aα²+Bα+C=0`` whose foot parameter
-        ξ(α)∈[0, 1].
+        ξ(α)∈[0, 1] (up to rounding).
 
         The zero tests are relative to the size of the cross products, ``S = (|e0|+|de|)(|r0|+|dr|)``, so the
         bound does not depend on the length scale. When all
@@ -1892,7 +1972,8 @@ class DeformableBarrierContact2D:
             if L2 <= 0.0:
                 continue
             xi = float(r @ e) / L2
-            if 0.0 <= xi <= 1.0 and (best is None or a < best):
+            # the margin keeps rounding from placing a crossing at a corner outside both of its edges
+            if -1e-12 <= xi <= 1.0 + 1e-12 and (best is None or a < best):
                 best = a
         return best
 
@@ -1929,7 +2010,8 @@ class DeformableBarrierContact2D:
 
     def _node_normal(self, U, node):
         """Sum of the outward unit normals of the two primary edges meeting at ``node``, or None
-        unless exactly two meet there (a free end, or a junction where the sum is no test)."""
+        unless exactly two meet there (a free end, or a junction where the sum is no test) and both have a
+        length."""
         if getattr(self, "_node_edges", None) is None:     # node → incident edges, built once
             ne = {}
             for ei, (a, b) in enumerate(self.edges):
@@ -1942,5 +2024,8 @@ class DeformableBarrierContact2D:
         nsum = np.zeros(2)
         for ei in inc:
             e = self._x(U, int(self.edges[ei][1])) - self._x(U, int(self.edges[ei][0]))
-            nsum += np.array([-e[1], e[0]]) / np.linalg.norm(e)
+            length = np.linalg.norm(e)
+            if length == 0.0:                              # a collapsed edge has no side
+                return None
+            nsum += np.array([-e[1], e[0]]) / length
         return nsum

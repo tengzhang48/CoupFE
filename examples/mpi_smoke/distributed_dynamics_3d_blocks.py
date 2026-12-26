@@ -41,7 +41,7 @@ from coupfe.runtime.compiled_element import CompiledElement, build_element_kerne
 _HEX8_FOR = "coupfe/runtime/elements/neo_hookean_hex8_fbar.for"   # scoped F-bar formulation
 NE = 2                                  # NE×NE×NE hexes per block
 G, K_BULK, DENSITY = 1.0, 10.0, 1.0     # K/G = 10 (moderate compressibility)
-DHAT, KAPPA = 0.04, 1.0e2               # κ ~ K_bulk (matched); CCD owns non-penetration
+DHAT, KAPPA = 0.04, 1.0e2               # one contact carries at most KAPPA*DHAT**2; CCD owns non-penetration
 GAP0 = 1.2 * DHAT                       # top block starts just ABOVE the band (separated)
 V0 = 0.15                               # gentle downward impact velocity (v0/c ≈ 0.09 → small strain)
 DT, N_STEPS, DAMP = 0.02, 25, 2.0

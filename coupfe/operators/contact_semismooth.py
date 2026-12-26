@@ -46,6 +46,18 @@ class FrictionResult:
     converged: bool
 
 
+def _check_inputs(fixed_dofs, normal_dofs, contact_tan_dofs, mu, r):
+    if len(normal_dofs) != len(contact_tan_dofs):
+        raise ValueError("normal_dofs and contact_tan_dofs must name the same contact nodes, in the same order")
+    if not np.all(np.isin(normal_dofs, fixed_dofs)):
+        raise ValueError("every normal DOF must be among fixed_dofs: its reaction is the contact force (a free DOF "
+                         "has none, so the friction would vanish)")
+    if not 0.0 <= mu < np.inf:
+        raise ValueError(f"mu must be finite and >= 0, got {mu!r}")
+    if not 0.0 < r < np.inf:
+        raise ValueError(f"r (the scale of the slip in the stick test) must be > 0 and finite, got {r!r}")
+
+
 def _coulomb_projection(p, vt, reaction, mu, r):
     cap = mu * np.maximum(reaction, 0.0)
     y = p - r * vt
@@ -94,6 +106,7 @@ def solve_friction_semismooth(K, f_ext, *, fixed_dofs, fixed_vals, contact_tan_d
     Knf = K[np.ix_(ndofn, free)]
     if r is None:
         r = float(Kff.diagonal().mean())
+    _check_inputs(fixed_dofs, ndofn, ctan, mu, r)
 
     U = np.zeros(ndof)
     U[fixed_dofs] = fixed_vals
@@ -175,6 +188,7 @@ class SemismoothFrictionSolver:
         self.nc = len(ci)
         Kff = K[np.ix_(self.free, self.free)].tocsc()
         self.r = float(Kff.diagonal().mean()) if r is None else float(r)
+        _check_inputs(self.fixed, self.ndofn, self.ctan, self.mu, self.r)
         self.lu = spla.splu(Kff)                                       # bulk factorization — ONCE
         self.Kfc = K[np.ix_(self.free, self.fixed)]
         self.S = sp.csr_matrix((np.ones(self.nc), (np.arange(self.nc), ci)),

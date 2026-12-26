@@ -364,7 +364,7 @@ def _vf_full_res_on_branch_c(Xc, kind, i0, i1, dhat, kappa, mu, eps, kt, X0flat,
     if slip:
         lam = mu * lam_n / np.sqrt(p0 * p0 + p1 * p1 + p2 * p2)
     elif kt > 0.0:
-        lam = mu * lam_n / (mu * lam_n / kt)
+        lam = kt + 0.0j                                 # the stick force is kt u (also where lam_n is zero)
     else:
         lam = mu * lam_n / eps
     out[0] += c0 * lam * p0; out[1] += c0 * lam * p1; out[2] += c0 * lam * p2
@@ -506,7 +506,7 @@ def _tri_barrier_core_nb(P, A, B, C, dhat, kappa, mu, eps, kt, X0, uel, fresh, Q
         # eps' = mu lam_n/kt for the fixed-stiffness law (stick force kt u), else eps
         eps_i = mu * sgg / kt if kt > 0.0 else eps
         denom = eps_i if eps_i > ut else ut
-        lam = mu * sgg / denom
+        lam = kt if (kt > 0.0 and ut <= eps_i) else mu * sgg / denom
         beta = lam if ut > eps_i else 0.0
         if ut > eps_i:
             ucom[i, 0] = eps_i * p0 / ut; ucom[i, 1] = eps_i * p1 / ut; ucom[i, 2] = eps_i * p2 / ut
@@ -583,6 +583,20 @@ def _friction_call_args(name, n_pair, mu, eps, has_fric, has_mass, uel_prev, fre
     return uel, fr, kt
 
 
+def _stencil(name, n_pair, points, X0, friction):
+    """The arrays of a raw kernel call as contiguous float64 with checked shapes: the compiled code does not check
+    them.  ``X0`` is read with friction only."""
+    points = [np.ascontiguousarray(np.asarray(p, dtype=np.float64)) for p in points]
+    if any(p.shape != (n_pair, 3) for p in points):
+        raise ValueError(f"{name}: the points must all have the shape ({n_pair}, 3)")
+    if not friction:
+        return points, np.zeros((n_pair, 4, 3))
+    X0 = np.ascontiguousarray(np.asarray(X0, dtype=np.float64))
+    if X0.shape != (n_pair, 4, 3):
+        raise ValueError(f"{name}: friction needs X0, the step-start stencil, with the shape ({n_pair}, 4, 3)")
+    return points, X0
+
+
 def tri_barrier_eval_nb(P, A, B, C, dhat, kappa, mass, mu, eps, X0, has_mass, has_fric,
                         exact_tangent=False, exact_friction_tangent=False, *, uel_prev=None, fresh=None,
                         Qn=None, return_uel=False, friction_c1=False, friction_kt=None, ft_prev=None,
@@ -603,6 +617,7 @@ def tri_barrier_eval_nb(P, A, B, C, dhat, kappa, mass, mu, eps, X0, has_mass, ha
     n_pair = np.asarray(P).shape[0]
     uel, fr, kt = _friction_call_args("tri_barrier_eval_nb", n_pair, mu, eps, has_fric, has_mass, uel_prev, fresh,
                                       friction_c1, friction_kt, ft_prev, return_uel, return_ft)
+    (P, A, B, C), X0 = _stencil("tri_barrier_eval_nb", n_pair, (P, A, B, C), X0, has_fric and mu > 0.0)
     qn = (np.zeros((1, 3, 3, 3)) if Qn is None
           else np.ascontiguousarray(np.asarray(Qn, dtype=np.float64).reshape(n_pair, 3, 3, 3)))
     eps_c = 0.0 if (kt > 0.0 or eps is None) else float(eps)      # eps is used by the pressure-scaled law only
@@ -674,7 +689,7 @@ def closest_faces_nb(pos, verts, faces, cand_flat, cand_ptr, dhat):
     Returns best_face (n_v,) [-1 if no candidate] and best_gap (n_v,)."""
     nv = verts.shape[0]
     best_f = np.full(nv, -1, dtype=np.int64)
-    best_g = np.full(nv, 1.0e30)
+    best_g = np.full(nv, np.inf)
     for vi in range(nv):
         v = verts[vi]
         for k in range(cand_ptr[vi], cand_ptr[vi + 1]):
@@ -700,7 +715,7 @@ def gaps_against_faces_nb(pos, verts, face_ids, faces):
     frozen map.  Bit-identical to recomputing the numpy `_closest_face` gap
     for the same face."""
     nv = verts.shape[0]
-    g = np.full(nv, 1.0e30)
+    g = np.full(nv, np.inf)
     for vi in range(nv):
         f = face_ids[vi]
         if f < 0:
@@ -917,7 +932,7 @@ def _ee_full_res_on_branch_c(Xc, kind, i0, i1, i2, dhat, kappa, mu, eps, kt, X0f
     if slip:
         lam = mu * lam_n / np.sqrt(p0 * p0 + p1 * p1 + p2 * p2)
     elif kt > 0.0:
-        lam = mu * lam_n / (mu * lam_n / kt)
+        lam = kt + 0.0j                                 # the stick force is kt u (also where lam_n is zero)
     else:
         lam = mu * lam_n / eps
     out[0] += c0 * lam * p0; out[1] += c0 * lam * p1; out[2] += c0 * lam * p2
@@ -1035,7 +1050,7 @@ def _edge_edge_core_nb(P0, P1, Q0, Q1, dhat, kappa, mu, eps, kt, X0, uel, fresh,
         ut = np.sqrt(p0*p0 + p1*p1 + p2*p2)
         eps_i = mu*sgg/kt if kt > 0.0 else eps          # the slip at the onset of sliding (fixed k_t: mu lam_n/kt)
         denom = eps_i if eps_i > ut else ut
-        lam = mu*sgg/denom
+        lam = kt if (kt > 0.0 and ut <= eps_i) else mu*sgg/denom
         beta = lam if ut > eps_i else 0.0
         if ut > eps_i:
             ucom[i, 0] = eps_i*p0/ut; ucom[i, 1] = eps_i*p1/ut; ucom[i, 2] = eps_i*p2/ut
@@ -1078,6 +1093,8 @@ def edge_edge_barrier_eval_nb(P0, P1, Q0, Q1, dhat, kappa, mass, mu, eps, X0, ha
     n_pair = np.asarray(P0).shape[0]
     uel, fr, kt = _friction_call_args("edge_edge_barrier_eval_nb", n_pair, mu, eps, has_fric, has_mass, uel_prev,
                                       fresh, friction_c1, friction_kt, ft_prev, return_uel, return_ft)
+    (P0, P1, Q0, Q1), X0 = _stencil("edge_edge_barrier_eval_nb", n_pair, (P0, P1, Q0, Q1), X0,
+                                    has_fric and mu > 0.0)
     n0p = (np.zeros((n_pair, 3)) if n0_prev is None
            else np.ascontiguousarray(np.asarray(n0_prev, dtype=np.float64).reshape(n_pair, 3)))
     eps_c = 0.0 if (kt > 0.0 or eps is None) else float(eps)      # eps is used by the pressure-scaled law only
@@ -1123,6 +1140,12 @@ def _accd_toi_nb(x0, dx, kind, offset, max_t, reduction, max_iter):
         return max_t
     d0 = _pt_sq_nb(x0) if kind == 0 else _ee_sq_nb(x0)
     toi = 0.0
+    size = 0.0
+    for c in range(C):
+        for j in range(3):
+            size = max(size, abs(x0[c, j]))
+    if not np.sqrt(d0) - offset > 1e-13*size:              # touching up to rounding (contact3d.TOUCH_RTOL)
+        return toi
     eps = reduction*(np.sqrt(d0) - offset)
     target = eps + offset
     eps_sqr = eps*eps

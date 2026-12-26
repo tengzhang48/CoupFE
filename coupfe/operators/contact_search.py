@@ -22,7 +22,7 @@ def candidate_pairs(positions, vertices, edges, dhat, *, exclude_incident=True, 
     """Uniform spatial-hash broad phase.
 
     Args:
-        positions: ``(n_node, dim)`` current nodal positions.
+        positions: ``(n_node, 2)`` current nodal positions (this search is 2D only).
         vertices: ``(n_v,)`` surface-vertex node ids to query.
         edges: ``(n_e, 2)`` surface-edge node-id pairs.
         dhat: contact band — candidates are guaranteed to include every vertex within ``dhat``
@@ -39,6 +39,10 @@ def candidate_pairs(positions, vertices, edges, dhat, *, exclude_incident=True, 
     X = np.asarray(positions, dtype=float)
     vertices = np.asarray(vertices, dtype=int)
     edges = np.asarray(edges, dtype=int)
+    if X.ndim != 2 or X.shape[1] != 2:
+        raise ValueError(f"candidate_pairs searches in 2D: positions must have the shape (n_node, 2), got {X.shape}")
+    if not 0.0 <= dhat < np.inf:
+        raise ValueError(f"dhat (the search band) must be finite and >= 0, got {dhat!r}")
     if len(edges) == 0 or len(vertices) == 0:
         return {}
     xe = X[edges]                                          # (n_e, 2, dim)
@@ -50,8 +54,9 @@ def candidate_pairs(positions, vertices, edges, dhat, *, exclude_incident=True, 
     inv = 1.0 / cell
 
     # bin each edge into all cells its (AABB + dhat) overlaps (so no within-dhat vertex is missed)
-    lo = xe.min(axis=1) - dhat                             # (n_e, dim)
-    hi = xe.max(axis=1) + dhat
+    pad = dhat + 1e-12 * (cell + np.abs(xe).max(initial=0.0))   # rounding must not lose a vertex at the band's edge
+    lo = xe.min(axis=1) - pad                              # (n_e, dim)
+    hi = xe.max(axis=1) + pad
     cl = np.floor(lo * inv).astype(np.int64)              # (n_e, dim) lower cell index
     ch = np.floor(hi * inv).astype(np.int64)              # upper cell index
     grid: dict[tuple, list] = {}

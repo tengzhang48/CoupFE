@@ -187,7 +187,7 @@ def run_friction_snapshots():
     slip_fric = float(np.abs(np.mean(U_fric[secondary * 3 + 0])))
     slip_free = float(np.abs(np.mean(U_free[secondary * 3 + 0])))
     held = slip_fric < 0.7 * slip_free
-    penetration_free = min_gap > 0.0
+    penetration_free = min(min_gap, min_gap_free) > 0.0          # both runs
     ok = held and penetration_free and slip_free > 1e-3
 
     def snapshot(mu, displacement, accepted_min_gap, interface_slip):

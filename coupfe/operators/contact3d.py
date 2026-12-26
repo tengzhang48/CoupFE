@@ -264,16 +264,17 @@ C1_REMOVED_MSG = (
     "friction_c1 (the C1 friction mollifier) is not available: with the carried elastic slip its unloading "
     "stiffness at reversal from sliding is zero, a wrong model; every route uses the radial return")
 # The messages are the 2D operators' (one wording for 2D and 3D).
-from coupfe.operators.contact import KT_REQUIRED_MSG, MASS_REMOVED_MSG, REMOVED_FRICTION_MSG  # noqa: E402,F401
+from coupfe.operators.contact import (KT_REQUIRED_MSG, MASS_REMOVED_MSG, REMOVED_FRICTION_MSG,  # noqa: E402,F401
+                                      _check_barrier_inputs)
 FRICTION_PERSISTENT_REMOVED_MSG = ("friction_persistent was removed in December 2026: both friction laws carry their "
                                    "state across steps; choose the law with friction_law")
 
 
 def check_friction_eps(eps):
     """``eps`` (the elastic slip at the onset of sliding of the law "coulomb") must be a positive number."""
-    if eps is None or not float(eps) > 0.0:
+    if eps is None or not 0.0 < float(eps) < np.inf:
         raise ValueError(f"friction eps (the elastic slip at the onset of sliding of the pressure-scaled law "
-                         f"'coulomb', which requires it) must be > 0, got {eps!r}")
+                         f"'coulomb', which requires it) must be > 0 and finite, got {eps!r}")
 
 
 def friction_law_choice(mu, friction_law, friction_kt, friction_eps):
@@ -291,8 +292,8 @@ def friction_law_choice(mu, friction_law, friction_kt, friction_eps):
             raise ValueError("friction_law 'coulomb' does not use friction_kt (that is the law 'coulomb_kt')")
         if mu > 0.0:
             check_friction_eps(friction_eps)
-    elif kt is not None and not kt > 0.0:
-        raise ValueError("friction_kt (the fixed stick stiffness, force/length) must be > 0")
+    elif kt is not None and not 0.0 < kt < np.inf:
+        raise ValueError("friction_kt (the fixed stick stiffness, force/length) must be > 0 and finite")
     elif mu > 0.0 and kt is None:
         raise ValueError(KT_REQUIRED_MSG)
     return law, kt
@@ -492,10 +493,10 @@ def entry_weight(g0, gap, dhat):
 
     Interpolate the endpoint gaps to get ``1 - tau`` with ``tau = (g0 - dhat)/(g0 - gap)`` clipped
     to [0, 1] when the step-start gap ``g0`` of the same pair exceeds ``dhat``. Otherwise use 1.
-    Scaling the whole-step slip approximates the slip after entry. One-step force errors on
-    curved paths reached 0.19–0.21 N in the round 2–3 checks. The 2D rotating-edge check also gave
-    the wrong slip sign. The approximation converges as the step shrinks. Use small steps through
-    contact entry. Complex-safe in ``gap``, with clipping decided on the real part.
+    Scaling the whole-step slip approximates the slip after entry. On a curved path the error in one
+    step can be as large as the friction force itself, and a rotating edge can give the wrong slip
+    sign. The approximation converges as the step shrinks. Use small steps through contact entry.
+    Complex-safe in ``gap``, with clipping decided on the real part.
     """
     if not float(np.real(g0)) > dhat:
         return 1.0
@@ -538,7 +539,8 @@ def _friction_residual_cs(c, nodes, X0, n, Q, lam_n, mu, eps, carried, slip, kt,
     carried = np.asarray(carried, dtype=float)
     up, eps_p = (carried, eps) if kt is None else (carried / kt, mu * lam_n / kt)
     u = w_e * objective_slip(c, nodes, X0, n, Q, up)
-    lam = mu * lam_n / (np.sqrt(u @ u) if slip else eps_p)
+    # stick with the fixed stiffness: the force is kt u (also where lam_n is zero)
+    lam = mu * lam_n / (np.sqrt(u @ u) if slip else eps_p) if (slip or kt is None) else kt
     return (c[:, None] * (lam * u)[None, :]).reshape(-1)
 
 
@@ -551,7 +553,7 @@ def _coulomb_update(u, lam_n, mu, eps, kt):
     ut = float(np.sqrt(u @ u))
     eps_p = eps if kt is None else mu * lam_n / kt
     slide = ut > eps_p
-    lam = mu * lam_n / max(eps_p, ut)
+    lam = mu * lam_n / max(eps_p, ut) if (slide or kt is None) else kt
     u_new = (eps_p / ut) * u if slide else u
     return lam, (lam if slide else 0.0), slide, (u_new if kt is None else kt * u_new)
 
@@ -963,14 +965,23 @@ def _max_relative_u(u):
     return float(np.sqrt(m))
 
 
+# Two features in touch have a computed distance of about 1e-16 of their size instead of 0. Below this share of
+# the size a distance is rounding, and a step from there could end on the other side.
+TOUCH_RTOL = 1e-13
+
+
 def accd_toi(x0, dx, sq_dist, *, offset=0.0, max_t=1.0, reduction=0.2, max_iter=100):
     """Additive-CCD time-of-impact for points ``x0`` (C,3) moving by ``dx`` over [0,max_t], keeping
     ``sqrt(sq_dist) > offset``. ``sq_dist(x)`` = squared closest-feature distance. Port of
-    ``accd::ccd_helper`` (conservative advancement; returns ``max_t`` if never within reach)."""
+    ``accd::ccd_helper`` (conservative advancement; returns ``max_t`` if never within reach).
+    A pair that starts at or inside ``offset``, up to rounding, returns 0 if it moves: the distance has
+    no sign, so the outward direction is unknown."""
     u_max = _max_relative_u(dx)
     if u_max == 0.0:
         return max_t
     toi = 0.0
+    if not np.sqrt(sq_dist(x0)) - offset > TOUCH_RTOL * float(np.abs(x0).max()):
+        return toi
     eps = reduction * (np.sqrt(sq_dist(x0)) - offset)
     target = eps + offset
     eps_sqr = eps * eps
@@ -1181,7 +1192,7 @@ def fixed_surface_ee_excluded_edges(nodes_ref, faces, edges, fixed_nodes, *, cop
     fixed[np.asarray(fixed_nodes, dtype=int)] = True
     # Only faces with two fixed nodes can touch a candidate fixed edge.
     # Include faces with a nonfixed third node to preserve their incidence.
-    # Large PAM meshes then build adjacency for the floor, not every ring.
+    # A large mesh then builds adjacency for its fixed surface only.
     faces = faces[np.count_nonzero(fixed[faces], axis=1) >= 2]
     face_fixed = fixed[faces].all(axis=1)
     normals = np.cross(pos[faces[:, 1]] - pos[faces[:, 0]],
@@ -1243,7 +1254,10 @@ def ee_carry_lookup(state, i, j, nbrs):
     """The committed friction state an edge pair (i, j), i < j, carries: its own if (i, j) was in
     contact at the last commit; else that of a committed pair (i2, j2) with i2 the same as or sharing a node with
     i, and j2 with j (``nbrs[e]``: the edges sharing a node with e, e included): the most edges in common first,
-    then the smaller key (min(i2, j2), max(i2, j2)), then the same order.  The state is the slip (or force) of
+    then the smaller key (min(i2, j2), max(i2, j2)), then the same order.  Two new pairs next to the same
+    committed pair both start from its state.  The force of each stays below its own Coulomb limit ``mu lam_n``,
+    but in a stuck contact the sum can exceed the committed force until the contact has moved by about the
+    elastic slip.  The state is the slip (or force) of
     the first edge of the committed key relative to the second, so its sign flips when i2 > j2.  None: the pair
     starts fresh."""
     v = state.get((i, j))
@@ -1278,6 +1292,8 @@ def _copy_friction_state(st, law, x_shape, n_vertices, n_faces, n_edges):
     arrays = []
     for name, shape, dtype in fields:
         array = np.array(st[name], dtype=dtype)
+        if not np.all(np.isfinite(np.asarray(st[name], dtype=float))):
+            raise ValueError(f"friction state '{name}' contains a number that is not finite")
         if array.shape != shape:
             raise ValueError(f"friction state '{name}' has shape {array.shape}, expected {shape}")
         arrays.append(array)
@@ -1383,8 +1399,15 @@ class DeformableBarrierContact3D:
             raise ValueError(FRICTION_PERSISTENT_REMOVED_MSG)
         self.X = np.asarray(nodes_ref, dtype=float)
         self.vertices = np.asarray(vertices, dtype=int)
-        self.faces = np.asarray(faces, dtype=int)
-        self.edges = np.asarray(edges, dtype=int)
+        self.faces = np.asarray(faces, dtype=int).reshape(-1, 3)
+        self.edges = np.asarray(edges, dtype=int).reshape(-1, 2)
+        for name, ids in (("vertices", self.vertices), ("faces", self.faces), ("edges", self.edges)):
+            if ids.size and (ids.min() < 0 or ids.max() >= len(self.X)):
+                raise ValueError(f"{name} contains a node index outside the {len(self.X)} nodes of nodes_ref")
+        pairs = np.sort(self.edges, axis=1)
+        if len(np.unique(pairs, axis=0)) != len(pairs):
+            raise ValueError("edges lists an edge more than once (an edge shared by two faces belongs in the list "
+                             "once): its contact force would be counted twice")
         # Force/friction exclusions only; keep the full edge array for CCD.
         self.ee_excluded_edges = _ee_exclusion_mask(ee_excluded_edges, len(self.edges))
         # self_contact: one body's surface against ITSELF — exclude incident vertex-face pairs (the
@@ -1396,6 +1419,7 @@ class DeformableBarrierContact3D:
         self.kappa = float(kappa)
         self.mu = float(mu)
         self.friction_eps = float(friction_eps)
+        _check_barrier_inputs(self.dhat, self.kappa, self.mu)
         # FRICTION LAW (friction_law_choice): "coulomb_kt" (the default; the force carried with the fixed stick
         # stiffness friction_kt, required with mu > 0) or "coulomb" by explicit name (the elastic slip carried and
         # returned to |u| <= friction_eps; pressure-scaled stick stiffness).  The removed laws' names raise.
@@ -1414,6 +1438,7 @@ class DeformableBarrierContact3D:
         ptr, nbr = edge_neighbour_csr(self.edges)
         self._edge_nbrs = [nbr[ptr[e]:ptr[e + 1]] for e in range(len(self.edges))]
         self._node_faces = node_face_table(self.faces, len(self.X))     # for the nodal rotations
+        self._involved = np.unique(np.concatenate([self.vertices.ravel(), self.faces.ravel(), self.edges.ravel()]))
         self._ref_pending = self.mu > 0.0                    # record the reference contacts at first use
         # Distributed edge-edge ownership: an optional predicate `node_id -> bool` on the FIRST node
         # of the first edge of each pair, so a pair is processed by exactly one rank (vertex-face is
@@ -1805,10 +1830,15 @@ class DeformableBarrierContact3D:
         step), NOT ``dhat`` — CCD must catch a face a node could *sweep* through, even if it is farther
         than ``dhat`` at the current config (each of the two primitives can close up to ``reach``). The
         barrier broad-phase uses ``dhat`` (current-config); only this swept query needs the larger band.
-        (A loose grid used to mask this; the tightened AABB prune makes the band explicit.)"""
+        (A loose grid used to mask this; the tightened AABB prune makes the band explicit.)
+
+        A step or a position that is not finite gives 0, and so does a pair that starts touching (gap 0
+        up to rounding) and moves: the bound needs a positive gap to start from."""
         pos = self._positions_all(U)
         dU = np.asarray(dU, dtype=float)
         disp = dU.reshape(len(self.X), self.dpn)[:, self.comps]
+        if not (np.all(np.isfinite(disp[self._involved])) and np.all(np.isfinite(pos[self._involved]))):
+            return 0.0
         pos1 = pos + disp
         reach = float(np.sqrt((disp * disp).sum(1)).max()) if len(disp) else 0.0
         band = self.dhat + 2.0 * reach

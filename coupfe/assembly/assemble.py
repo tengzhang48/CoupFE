@@ -60,7 +60,8 @@ class NewtonFailure(RuntimeError):
                    f"|R| {info.final_residual:.3e}, |R0| {info.initial_residual:.3e}")
         if reason in ("maxit", "line_search") and info.final_residual < 1e-6 * info.initial_residual:
             message += ("; if |R| has settled at the rounding level of the internal forces (common for "
-                        "nearly incompressible or very stiff terms), raise atol above that level")
+                        "nearly incompressible or very stiff terms), raise atol above that level; "
+                        "docs/convergence.md tells how to check this first")
         super().__init__(message)
         self.reason = reason
         self.U = U
@@ -111,10 +112,13 @@ def _blocked_start(U0):
         iterations=0, converged=False, initial_residual=0.0, final_residual=np.inf, failure="ccd_blocked"))
 
 
-def _step_bound(operators, U, dU, t):
-    """The tightest collision bound of all operators along ``dU``, in ``[0, 1]``."""
-    alpha = min((_call_max_step(op, U, dU, t) for op in operators), default=1.0)
-    return float(np.clip(alpha, 0.0, 1.0))
+def _step_bound(operators, U, dU, t, dt=None):
+    """The tightest collision bound of all operators along ``dU``, in ``[0, 1]``. A bound that is not a
+    number allows no step."""
+    bounds = [_call_max_step(op, U, dU, t, dt) for op in operators]
+    if np.any(np.isnan(bounds)):
+        return 0.0
+    return float(np.clip(min(bounds, default=1.0), 0.0, 1.0))
 
 
 def assemble_residual(operators: Iterable[Operator], U, state, t, dt, ndof):
@@ -166,6 +170,10 @@ def tangent_predictor(operators, U, state, ndof, dirichlet, *, t=1.0, dt=1.0):
     prescribed nodes have moved; for quadratic elements that "jumped" state
     curves element edges next to the loaded boundary and can put the first
     iterate outside Newton's basin even for small increments.
+
+    The increment follows the operators' collision bound: when a contact surface is in the way,
+    the whole of it is scaled back. Without a usable linear solution ``U`` is returned, so the solve
+    then starts as it does without a predictor.
     """
     U = np.asarray(U, dtype=float)
     con = np.array(sorted(dirichlet), dtype=int)
@@ -176,9 +184,17 @@ def tangent_predictor(operators, U, state, ndof, dirichlet, *, t=1.0, dt=1.0):
     rhs = -(R + K @ delta)
     rhs[con] = 0.0
     K, rhs = _apply_dirichlet(K, rhs, con)
-    dU = np.asarray(linear_solve(K, rhs)).reshape(-1)
+    try:
+        dU = np.asarray(linear_solve(K, rhs)).reshape(-1)
+    except MemoryError:
+        raise
+    except Exception:
+        return U.copy()
     dU[con] = delta[con]
-    return U + dU
+    if not np.all(np.isfinite(dU)):
+        return U.copy()
+    alpha = _step_bound(operators, U, dU, t)
+    return U + (dU if alpha >= 1.0 else alpha * dU)
 
 
 def _newton_solve_affine(
@@ -213,6 +229,8 @@ def _newton_solve_affine(
     )
     q = transform.reduce_guess(np.asarray(U0, dtype=float))
     U = transform.lift(q)
+    if any(not op.is_separated(U, t) for op in _moving_barriers(operators)):
+        raise _blocked_start(U0)
 
     def residual_norm(V):
         R_full, _ = assemble_residual(operators, V, state, t, dt, ndof)
@@ -306,7 +324,7 @@ def _newton_solve_dirichlet(
 
     # Prescribed values move at the start, and again each time the free DOFs reach
     # equilibrium short of them (load stepping inside the solve).
-    U, bc_met, bc_frac = move_prescribed(U)
+    U, bc_met, _ = move_prescribed(U)
     if any(not op.is_separated(U, t) for op in _moving_barriers(operators)):
         raise _blocked_start(U0)
 
@@ -320,9 +338,11 @@ def _newton_solve_dirichlet(
         if rn < rtol * R0 or rn < atol:
             if bc_met:
                 return U, nit, None, R0, rn
-            if bc_frac <= 1e-12:
+            # try from this equilibrium: the free DOFs may have cleared the way since the last move
+            V, bc_met, bc_frac = move_prescribed(U)
+            if not bc_met and bc_frac <= 1e-12:
                 return U, nit, "prescribed_blocked", R0, rn
-            U, bc_met, bc_frac = move_prescribed(U)
+            U = V
             continue
         K = assemble_tangent(operators, U, state, t, dt, ndof)
         K, R = _apply_dirichlet(K, R, con)
@@ -404,8 +424,8 @@ def newton_solve(operators, U0, state, ndof, dirichlet, *, t=1.0, dt=1.0,
         search then stalls.
     predictor : {None, "tangent"}
         ``"tangent"`` starts from :func:`tangent_predictor` instead of
-        ``U0`` with the prescribed values inserted. Not available with
-        ``constraints``.
+        ``U0`` with the prescribed values inserted (under the same
+        collision bound). Not available with ``constraints``.
     on_failure : {"raise", "return"}
         What happens when Newton stops without converging. ``"raise"``
         (default) raises :class:`NewtonFailure`. ``"return"`` returns the last
@@ -558,8 +578,7 @@ def _be_step(operators, U_prev, ndof, dirichlet, t, dt, newton_kw):
     # (dt·v > gap) before Newton ever runs; bounding it from the last accepted state with
     # the same max_step keeps the warm start penetration-free. (No-op when separated → α=1.)
     dU_pred = U_pred - U_prev
-    alpha = min((_call_max_step(op, U_prev, dU_pred, t, dt) for op in operators), default=1.0)
-    alpha = float(np.clip(alpha, 0.0, 1.0))
+    alpha = _step_bound(operators, U_prev, dU_pred, t, dt)
     dU_try = alpha * dU_pred
     moving = _moving_barriers(operators)
     if moving and alpha < 1.0:
@@ -683,6 +702,8 @@ def solve_dynamics_adaptive(operators, U0, ndof, dirichlet, *, t_end, dt_init,
             "solve_dynamics_adaptive; a constraint-projected "
             "inertial/state update is required"
         )
+    if newton_kw.get("on_failure", "raise") != "raise":
+        raise ValueError("solve_dynamics_adaptive takes on_failure='raise'")
 
     U = np.asarray(U0, dtype=float).copy()
     if dt_min is None:
