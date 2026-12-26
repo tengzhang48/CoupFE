@@ -63,7 +63,6 @@ G = 17.95
 K_BULK = float(os.environ.get("KBULK", "89.7"))        # lower → more compressible (less F-bar stress)
 DHAT, KAPPA, FEPS = 0.6, 2.0e2, 5.0e-2
 MU = float(os.environ.get("MU", "0.1"))                # 0 = frictionless (for the all-primitive test)
-ALL_PRIMITIVE = bool(int(os.environ.get("ALL_PRIMITIVE", "0")))  # 2D ppf all-primitive barrier (frictionless)
 FREEZE = bool(int(os.environ.get("FREEZE", "1")))      # per-step pairing freeze (node-to-segment chatter fix)
 DT, DAMP = 0.02, 3.0
 N_STEPS = int(os.environ.get("N_STEPS", "40"))
@@ -172,11 +171,10 @@ def main():
                            props=neo_hookean_kernel_props(G, K_BULK), dof_per_node=2,
                            n_svars=int(os.environ.get("NSVARS", "1")), mcrd=2,   # u-p needs 1 (condensed p); F-bar=0
                            n_elem=max(len(my_gm), 1))
+    # the pressure-scaled friction law, by name (FEPS = its elastic slip at the onset of sliding)
     dc = {"kind": "barrier", "nodes_ref": nodes, "secondary": dbnodes, "edges": edges,
-          "dhat": DHAT, "kappa": KAPPA, "mu": MU, "friction_eps": FEPS,
-          "mass": M[0::2],            # per-node mass → ppf adaptive s=κ+M/d² (CCD-lock fix)
-          "freeze_pairing": FREEZE,   # fix per-step closest-edge → no fine-mesh active-set chatter
-          "all_primitive": ALL_PRIMITIVE}   # opt-in: 2D ppf all-primitive barrier (frictionless)
+          "dhat": DHAT, "kappa": KAPPA, "mu": MU, "friction_law": "coulomb", "friction_eps": FEPS,
+          "freeze_pairing": FREEZE}   # fix per-step closest-edge → no fine-mesh active-set chatter
 
     U_par, info = solve_dynamics_distributed(
         ndof, my_gm, my_coords, 2, elem.element_rk_batch, dirichlet, M,

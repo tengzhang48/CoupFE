@@ -117,13 +117,3 @@ def test_a_deeply_penetrated_node_is_paired_and_pushed_out():
     R_fresh = _dense(fresh, U)
     assert R_fresh[7] < 0.0                                # residual -f: the force pushes A up
     np.testing.assert_allclose(_dense(frozen, U), R_fresh, rtol=0, atol=1e-14)
-
-
-def test_all_primitive_ignores_the_freeze():
-    # old code froze the all-primitive candidate list, missing edges reached later
-    ap_frozen = _op(True, all_primitive=True)
-    _dense(ap_frozen, np.zeros(NDOF))
-    U1 = _moved(5, 0.0, -3.95)                             # C enters the band
-    np.testing.assert_allclose(_dense(ap_frozen, U1), _dense(_op(False, all_primitive=True), U1),
-                               rtol=0, atol=1e-14)
-

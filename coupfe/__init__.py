@@ -18,6 +18,8 @@ from coupfe.operators.base import (
 from coupfe.operators.element_group import ElementGroup, GroupState
 from coupfe.operators.inertia import InertiaOperator
 from coupfe.assembly.assemble import (
+    NewtonFailure,
+    NewtonSolveInfo,
     assemble_residual,
     assemble_tangent,
     newton_solve,
@@ -75,6 +77,8 @@ __all__ = [
     "assemble_residual",
     "assemble_tangent",
     "newton_solve",
+    "NewtonFailure",
+    "NewtonSolveInfo",
     "solve_increments",
     "solve_dynamics",
     "solve_dynamics_adaptive",

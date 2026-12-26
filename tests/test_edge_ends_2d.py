@@ -53,7 +53,7 @@ def test_no_zero_force_interval_past_a_flat_junction(reverse):
 def test_force_is_continuous_across_an_edge_end():
     xa, xb = np.array([[0.0, 0.0]]), np.array([[1.0, 0.0]])
     h, delta = 0.04, 1e-7
-    kw = dict(dhat=DHAT, kappa=KAPPA, mass=np.array([1e-3]))
+    kw = dict(dhat=DHAT, kappa=KAPPA)
     R_in, _, a_in = deformable_barrier_eval(np.array([[1.0 - delta, h]]), xa, xb, **kw)
     R_out, _, a_out = deformable_barrier_eval(np.array([[1.0 + delta, h]]), xa, xb, **kw)
     assert a_in[0] and a_out[0]                            # before the fix: a_out[0] was False
@@ -63,7 +63,7 @@ def test_force_is_continuous_across_an_edge_end():
 @pytest.mark.parametrize("x", [(-0.03, 0.02), (1.05, 0.03), (1.02, -0.01)])
 def test_end_node_branch_tangent_matches_finite_differences(x):
     xa, xb = np.array([[0.0, 0.0]]), np.array([[1.0, 0.0]])
-    kw = dict(dhat=DHAT, kappa=KAPPA, mass=np.array([1e-3]))
+    kw = dict(dhat=DHAT, kappa=KAPPA)
     X = np.concatenate([np.array([x]), xa, xb], axis=1)[0]
 
     def R_of(Xv):
@@ -78,7 +78,7 @@ def test_end_node_branch_tangent_matches_finite_differences(x):
 
 def test_end_node_branch_reaction_and_friction():
     """Point-point branch: the force acts along (xs - end node), all reaction on that node
-    (none on the other edge node, no torque); smoothed friction is perpendicular to it."""
+    (none on the other edge node, no torque); the friction force is perpendicular to it."""
     xa, xb = np.array([[0.0, 0.0]]), np.array([[1.0, 0.0]])
     xs = np.array([[1.03, 0.04]])                          # past xb, 0.05 from it
     R, _, act = deformable_barrier_eval(xs, xa, xb, dhat=DHAT, kappa=KAPPA)
@@ -88,22 +88,25 @@ def test_end_node_branch_reaction_and_friction():
     np.testing.assert_allclose(f[0], KAPPA * (DHAT - 0.05) ** 2 * u, rtol=1e-12)
     np.testing.assert_allclose(f[1], 0.0, atol=1e-15)
     np.testing.assert_allclose(f[2], -f[0], rtol=1e-12)
-    # smoothed friction: slip along the edge since the step start
+    # The endpoint tangent is (0.8, -0.6). The 0.01 mm x increment
+    # projects to 0.008 mm of trial slip and reaches the 1 N Coulomb cap.
     Rf, _, _ = deformable_barrier_eval(xs, xa, xb, dhat=DHAT, kappa=KAPPA, mu=0.4,
-                                       Xs0=xs - [[0.01, 0.0]], Xa0=xa, Xb0=xb)
+                                       eps=0.002,
+                                       Xs0=xs - [[0.01, 0.0]], Xa0=xa, Xb0=xb,
+                                       uel_prev=np.zeros(len(np.asarray(xs))))
     ff = -(Rf[0] - R[0]).reshape(3, 2)                     # friction part only
-    assert abs(ff[0] @ u) < 1e-12 and np.linalg.norm(ff[0]) > 0.0
+    cap = 0.4 * KAPPA * (DHAT - 0.05)**2
+    np.testing.assert_allclose(ff[0], -cap * np.array([0.8, -0.6]), rtol=0, atol=1e-12)
     np.testing.assert_allclose(ff[1], 0.0, atol=1e-15)
     np.testing.assert_allclose(ff[2], -ff[0], rtol=1e-12)
 
 
 def test_node_exactly_on_the_end_node_is_finite():
-    """A node on an end node has xi = 1 exactly: the on-edge branch (line gap 0, capacity
-    floored by F2), finite with no warning. The end-node branch never sees a zero distance."""
+    """A node on an end node has xi = 1 exactly: the on-edge branch (line gap 0), finite with no warning. The
+    end-node branch never sees a zero distance. (The mass term, whose floor this also checked, was removed.)"""
     import warnings
     xa, xb = np.array([[0.0, 0.0]]), np.array([[1.0, 0.0]])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        R, K, act = deformable_barrier_eval(np.array([[1.0, 0.0]]), xa, xb, dhat=DHAT,
-                                            kappa=KAPPA, mass=np.array([1e-3]))
+        R, K, act = deformable_barrier_eval(np.array([[1.0, 0.0]]), xa, xb, dhat=DHAT, kappa=KAPPA)
     assert act[0] and np.all(np.isfinite(R)) and np.all(np.isfinite(K))

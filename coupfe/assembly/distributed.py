@@ -27,11 +27,31 @@ import numpy as np
 
 from coupfe.mesh.distribute import partition_elements
 from coupfe.operators.contact import (
+    MASS_REMOVED_MSG,
     DeformableBarrierContact2D,
     DeformableContact2D,
     rigid_penalty_eval,
 )
 from coupfe.operators.contact3d import DeformableBarrierContact3D
+
+
+def _newton_failure(reason, step, nit, rnorm):
+    """The distributed loops raise before committing. Every rank sees the same global norms and
+    KSP reason, so all ranks raise together."""
+    from coupfe.assembly.assemble import NewtonFailure, NewtonSolveInfo
+    info = NewtonSolveInfo(iterations=int(nit), converged=False, initial_residual=float("nan"),
+                           final_residual=float(rnorm), failure=reason)
+    exc = NewtonFailure(reason, None, info)
+    exc.step = step
+    return exc
+
+
+def _no_mass(spec):
+    """A ``deformable_contact`` spec with ``"mass"`` raises: the barrier stiffening
+    s = kappa + M/d^2 was removed (not dimensionally consistent), and ignoring the key silently
+    would change a run without a word."""
+    if spec.get("mass", None) is not None:
+        raise ValueError("deformable_contact['mass']: " + MASS_REMOVED_MSG)
 
 
 def element_partition(view, rank, size, comps=None):
@@ -97,9 +117,15 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
     VecScatter (it is O(surface) ≪ ndof); each rank assembles the contact COO for the
     secondaries it **owns** (by first-DOF ownership, so each pair is computed exactly once) with
     **global** DOF indices, and PETSc off-process ``ADD_VALUES`` routes the edge-node
-    contributions to whoever owns them. Penalty (frictionless) for now — barrier + global CCD
-    layer on next. Verified rank-independent in ``distributed_deformable_residual`` (assembly)
-    and ``distributed_deformable_solve`` (full solve).
+    contributions to whoever owns them. ``"kind"`` selects the frictionless penalty (default) or
+    the cubic barrier with a global CCD step bound. Verified rank-independent in
+    ``distributed_deformable_residual`` (assembly) and ``distributed_deformable_solve`` (full
+    solve). The barrier takes ``"mu"`` with the friction law of
+    :class:`~coupfe.operators.contact.DeformableBarrierContact2D`: ``"friction_kt"`` (the default
+    law ``"coulomb_kt"``) or ``"friction_law": "coulomb"`` with ``"friction_eps"``.
+
+    An increment that does not converge raises :class:`~coupfe.assembly.assemble.NewtonFailure`
+    on every rank, before any contact state is committed.
     """
     from petsc4py import PETSc                       # petsc4py only — never mpi4py
 
@@ -185,6 +211,7 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
         dc_sec = np.asarray(dc["secondary"], dtype=np.int64)
         dc_edges = np.asarray(dc["edges"], dtype=int)
         dc_mu = float(dc.get("mu", 0.0))
+        _no_mass(dc)
         # this rank owns the secondaries whose first DOF it owns (partition → each pair once)
         dc_owned = dc_sec[(dc_sec * dof_per_node >= rs) & (dc_sec * dof_per_node < re)]
         if dc_kind == "barrier":
@@ -192,11 +219,14 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
                 dc_Xref, dc_owned, dc_edges, dof_per_node=dof_per_node, comps=dc_comps,
                 dhat=float(dc.get("dhat", 0.05)), kappa=float(dc.get("kappa", 1.0e2)),
                 eta=float(dc.get("eta", 0.9)), mu=dc_mu,
-                friction_eps=float(dc.get("friction_eps", 1.0e-4)))
+                friction_eps=float(dc.get("friction_eps", 1.0e-4)),
+                friction_kt=dc.get("friction_kt", None), friction_law=dc.get("friction_law", None),
+                freeze_pairing=dc.get("freeze_pairing", None))   # None = the operator's default
         else:
             dc_op = DeformableContact2D(dc_Xref, dc_owned, dc_edges, dof_per_node=dof_per_node,
                                         comps=dc_comps, k=float(dc.get("k", 1.0e3)),
-                                        search_band=dc.get("search_band", None))
+                                        search_band=dc.get("search_band", None),
+                                        freeze_pairing=bool(dc.get("freeze_pairing", False)))
         # replicate the contact surface (secondary ∪ edge nodes) to every rank each iteration
         dc_surf_nodes = np.unique(np.concatenate([dc_sec, dc_edges.ravel()])).astype(np.int64)
         dc_surf_dofs = (dc_surf_nodes[:, None] * dof_per_node
@@ -314,6 +344,11 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
         bc_owned = np.array([g for g, _ in owned], dtype=PETSc.IntType)
         z_owned = np.zeros(len(bc_owned))
         rnorm_prev = 0.0
+        failure = "maxit"
+        if dc_on:
+            # open this step's Newton attempt: contacts entering during it are frozen at first
+            # sight, as newton_solve does through step_state()
+            dc_op.step_state()
         for _it in range(max_newton):
             A, R = assemble(
                 U,
@@ -329,6 +364,13 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
                 if A is not None:
                     A.destroy()
                 R.destroy()
+                failure = None
+                break
+            if not np.isfinite(rnorm):
+                if A is not None:
+                    A.destroy()
+                R.destroy()
+                failure = "nonfinite"
                 break
             if evaluation_mode == "split":
                 R.destroy()
@@ -359,12 +401,17 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
             ksp_its_last = ksp.getIterationNumber()
             if ksp.getConvergedReason() < 0:
                 ksp_diverged = True
+                failure = "linear_solve"
+                for obj in (ksp, negR, du, A, R):
+                    obj.destroy()
+                break
             alpha = 1.0
             if dc_on and dc_kind == "barrier":
                 # global CCD step bound — collective; every rank must reach this (they break the
                 # Newton loop together on the rank-consistent global rnorm). Keeps the line search
                 # inside the non-penetrating region so the barrier residual never blows up.
                 alpha = min(alpha, dc_ccd_alpha(U, du))
+            ok = True
             if line_search:
                 Ut = U.duplicate()
                 for _ls in range(30):
@@ -386,18 +433,36 @@ def solve_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, dirichlet_
                         break
                     alpha *= 0.5
                 Ut.destroy()
+            if not ok:                                # a rejected step is never applied
+                failure = "line_search"
+                for obj in (ksp, negR, du, A, R):
+                    obj.destroy()
+                break
             U.axpy(alpha, du)
             ksp.destroy()
             negR.destroy()
             du.destroy()
             A.destroy()
             R.destroy()
+        if failure == "maxit":                         # check the last iterate (collective)
+            A, R = assemble(U, Uprev, tangent=(evaluation_mode == "joint"))
+            if len(bc_owned):
+                R.setValues(bc_owned, z_owned, addv=INS)
+            R.assemble()
+            rnorm_last = R.norm()
+            if A is not None:
+                A.destroy()
+            R.destroy()
+            if rnorm_last < tol:
+                failure = None
+        if failure is not None:                        # nothing committed
+            raise _newton_failure(failure, step, n_newton_last, rnorm_last)
         if c_on and c_mu > 0.0:                        # commit friction state (collective)
             xc = c_positions(U)                        # every rank calls the scatter
             _R, _K, ftn, _a = rigid_penalty_eval(xc, c_obs, k=c_k, mu=c_mu, k_t=c_kt,
                                                  x_prev=c_state["stick"], ft=c_state["ftc"])
             c_state["ftc"], c_state["stick"] = ftn, xc
-        if dc_on and dc_mu > 0.0:                       # advance deformable friction slip ref
+        if dc_on and (dc_mu > 0.0 or dc_op.freeze_pairing):   # friction state; next step's pairing
             dc_op.commit(dc_surface_U(U), None, 0, 0)  # collective scatter (every rank calls)
         if verbose and rank == 0:
             ftn_dbg = (np.linalg.norm(c_state["ftc"]) if c_on else 0.0)
@@ -476,24 +541,24 @@ class _DistDeformableContact:
         edges = np.asarray(spec["edges"], dtype=int)
         self.mu = float(spec.get("mu", 0.0))
         owned = sec[(sec * dof_per_node >= rs) & (sec * dof_per_node < re)]   # each pair once
-        # The adaptive barrier stiffness s = κ + M/d² needs the
-        # per-secondary mass. spec["mass"] is the full per-global-node mass;
-        # slice it to the owned secondaries.
-        mass_full = spec.get("mass", None)
-        mass_owned = (None if mass_full is None
-                      else np.asarray(mass_full, dtype=float)[owned])
+        # The barrier's capacity is κd̂²: size "kappa" to the load (beyond it a pair's gap
+        # collapses, the collision bound returns 0 and the step fails). Friction uses the law of
+        # the operator class: "friction_kt" (the default law "coulomb_kt") or
+        # "friction_law": "coulomb" with "friction_eps".
+        _no_mass(spec)
         if self.kind == "barrier":
             self.op = DeformableBarrierContact2D(
                 Xref, owned, edges, dof_per_node=dof_per_node, comps=comps,
                 dhat=float(spec.get("dhat", 0.05)), kappa=float(spec.get("kappa", 1.0e2)),
-                eta=float(spec.get("eta", 0.9)), mu=self.mu, mass=mass_owned,
+                eta=float(spec.get("eta", 0.9)), mu=self.mu,
                 friction_eps=float(spec.get("friction_eps", 1.0e-4)),
-                freeze_pairing=bool(spec.get("freeze_pairing", False)),
-                all_primitive=bool(spec.get("all_primitive", False)))
+                friction_kt=spec.get("friction_kt", None), friction_law=spec.get("friction_law", None),
+                freeze_pairing=spec.get("freeze_pairing", None))   # None = the operator's default
         else:
             self.op = DeformableContact2D(Xref, owned, edges, dof_per_node=dof_per_node,
                                           comps=comps, k=float(spec.get("k", 1.0e3)),
-                                          search_band=spec.get("search_band", None))
+                                          search_band=spec.get("search_band", None),
+                                          freeze_pairing=bool(spec.get("freeze_pairing", False)))
         surf_nodes = np.unique(np.concatenate([sec, edges.ravel()])).astype(np.int64)
         self.surf_dofs = (surf_nodes[:, None] * dof_per_node
                           + comps[None, :]).ravel().astype(PETSc.IntType)
@@ -534,14 +599,19 @@ class _DistDeformableContact:
         red.destroy()
         return a_glob
 
-    def commit(self, Uvec):                                # COLLECTIVE — advance friction slip ref
-        if self.mu > 0.0 or getattr(self.op, "freeze_pairing", False):  # freeze: op.commit clears cache
+    def begin_attempt(self):
+        """Open a Newton attempt on this rank's operator (local, not collective): contacts entering
+        during it are frozen at first sight, as newton_solve does through ``step_state()``."""
+        self.op.step_state()
+
+    def commit(self, Uvec):                                # COLLECTIVE — advance the friction state
+        if self.mu > 0.0 or self.op.freeze_pairing:        # freeze: op.commit seeds the next step
             self.op.commit(self.surface_U(Uvec), None, 0, 0)
 
 
 class _DistDeformableContact3D(_DistDeformableContact):
-    """Cross-rank 3D deformable barrier (+ smoothed friction) — the 3D analog of
-    :class:`_DistDeformableContact`. The substantive methods (``surface_U``, ``assemble_into``,
+    """Cross-rank 3D deformable barrier (+ Coulomb friction with a carried state: ``"friction_kt"``
+    or ``"friction_law": "coulomb"``) — the 3D analog of :class:`_DistDeformableContact`. The substantive methods (``surface_U``, ``assemble_into``,
     ``ccd_alpha``, ``commit``) are op-agnostic and inherited; only the operator + surface differ.
 
     Two primitives are partitioned: **vertex-face** by the secondary vertex (this rank gets the
@@ -567,11 +637,7 @@ class _DistDeformableContact3D(_DistDeformableContact):
         edges = np.asarray(spec["edges"], dtype=int)
         self.mu = float(spec.get("mu", 0.0))
         owned_v = verts[(verts * dof_per_node >= rs) & (verts * dof_per_node < re)]
-        mass = spec.get("mass", None)
-        owned_mass = None
-        if mass is not None:
-            mv = {int(v): float(m) for v, m in zip(verts, np.asarray(mass, float))}
-            owned_mass = np.array([mv[int(v)] for v in owned_v]) if len(owned_v) else None
+        _no_mass(spec)
 
         def _owns(n0, rs=rs, re=re, d=dof_per_node):       # owns the pair's first-edge first node
             return rs <= n0 * d < re
@@ -579,7 +645,9 @@ class _DistDeformableContact3D(_DistDeformableContact):
         self.op = DeformableBarrierContact3D(
             Xref, owned_v, faces, edges, dof_per_node=dof_per_node, comps=comps,
             dhat=float(spec.get("dhat", 0.05)), kappa=float(spec.get("kappa", 1.0e2)),
-            mass=owned_mass, mu=self.mu, friction_eps=float(spec.get("friction_eps", 1.0e-4)),
+            mu=self.mu, friction_eps=float(spec.get("friction_eps", 1.0e-4)),
+            friction_kt=spec.get("friction_kt", None), friction_law=spec.get("friction_law", None),
+            pairing=spec.get("pairing", None),             # None = the operator's default
             owns_edge_pair=_owns)
         surf_nodes = np.unique(np.concatenate(
             [verts, faces.ravel(), edges.ravel()])).astype(np.int64)
@@ -601,7 +669,7 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
                                step_callback=None, robin=None, pressure=None,
                                max_newton=60, tol=1e-7, pc="lu", ksp_type="gmres",
                                solver="superlu_dist", rtol=1e-10, deformable_contact=None,
-                               verbose=False):
+                               verbose=False, line_search=True):
     """Distributed implicit (backward-Euler) **dynamics** — the ppf/IPC substrate for robust contact,
     distributed. Each step Newton-solves ``M/dt²(u−û) + F_int(u) + F_contact(u) − F_ext = 0`` for
     ``u``, warm-started from the **CCD-bounded** inertial predictor ``û = u_prev + dt·v_prev``
@@ -613,6 +681,10 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
     ``αM`` can be used for a scoped dynamic-relaxation study. A settled state
     still needs explicit residual, kinetic-energy, and step-size checks. See
     ``docs/theory/contact_dynamics.md``.
+
+    ``line_search`` (default True) halves a Newton step until the residual norm decreases, as the
+    serial driver does. A step that does not converge raises
+    :class:`~coupfe.assembly.assemble.NewtonFailure` on every rank, before anything is committed.
 
     Node-local pieces (each rank, its owned DOFs): inertia (diagonal ``M/dt²`` + Rayleigh ``αM/dt``),
     the predictor, the external ``force`` (e.g. gravity), and the velocity state. Bulk via
@@ -799,6 +871,9 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
         U.assemble()
         bc_owned = np.array([g for g, _ in owned_bc], dtype=PETSc.IntType)
         z_owned = np.zeros(len(bc_owned))
+        failure = "maxit"
+        if dc is not None:
+            dc.begin_attempt()
         for _it in range(max_newton):
             A, R = assemble(uhat_own)
             if len(bc_owned):
@@ -809,6 +884,12 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
             if rnorm < tol:
                 A.destroy()
                 R.destroy()
+                failure = None
+                break
+            if not np.isfinite(rnorm):
+                A.destroy()
+                R.destroy()
+                failure = "nonfinite"
                 break
             A.zeroRows(bc_all, diag=1.0)
             negR = R.copy()
@@ -824,11 +905,39 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
             ksp.solve(negR, du)
             if ksp.getConvergedReason() < 0:
                 ksp_diverged = True
-            # CCD step bound (barrier) — global min over ranks; then take the step (the inertia
-            # regularizes; well-conditioned with F-bar bulk + matched κ → no line search needed).
+                failure = "linear_solve"
+                for obj in (ksp, negR, du, A, R):
+                    obj.destroy()
+                break
+            # CCD step bound (barrier) — global min over ranks.
             alpha = 1.0
             if dc is not None and dc.kind == "barrier":
                 alpha = min(alpha, dc.ccd_alpha(U, du))       # collective
+            # Residual backtracking, as in solve_distributed and the serial drivers: with friction
+            # the full Newton step can flip stick and slip and cycle.
+            ok = True
+            if line_search:
+                U_base = U.copy()
+                for _ls in range(30):
+                    U_base.copy(U)
+                    U.axpy(alpha, du)                         # assemble() reads the iterate U
+                    A2, Rt = assemble(uhat_own)
+                    if len(bc_owned):
+                        Rt.setValues(bc_owned, z_owned, addv=INS)
+                    Rt.assemble()
+                    ok = Rt.norm() < rnorm                    # collective: the same decision on every rank
+                    A2.destroy()
+                    Rt.destroy()
+                    if ok:
+                        break
+                    alpha *= 0.5
+                U_base.copy(U)                                # restore; the accepted step is applied below
+                U_base.destroy()
+            if not ok:                                        # a rejected step is never applied
+                failure = "line_search"
+                for obj in (ksp, negR, du, A, R):
+                    obj.destroy()
+                break
             U.axpy(alpha, du)
             if verbose and rank == 0:                         # per-iteration: residual + CCD throttle
                 print(f"    [newton] step {step} it={_it + 1} |R|={rnorm:.3e} "
@@ -838,6 +947,18 @@ def solve_dynamics_distributed(ndof, my_gm, my_coords, dof_per_node, batch_fn, d
             du.destroy()
             A.destroy()
             R.destroy()
+        if failure == "maxit":                         # check the last iterate (collective)
+            A, R = assemble(uhat_own)
+            if len(bc_owned):
+                R.setValues(bc_owned, z_owned, addv=INS)
+            R.assemble()
+            rnorm_last = R.norm()
+            A.destroy()
+            R.destroy()
+            if rnorm_last < tol:
+                failure = None
+        if failure is not None:                        # nothing committed
+            raise _newton_failure(failure, step, n_newton_last, rnorm_last)
         # commit: backward-Euler velocity + advance contact friction state
         U_own = np.asarray(U.getArray())
         v_prev = (U_own - u_prev) / dt

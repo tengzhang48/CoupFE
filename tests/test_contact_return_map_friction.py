@@ -1,13 +1,7 @@
-"""Return-map (radial-return) EXACT-STICK friction mode on DeformableBarrierContact2D (friction_kt=).
+"""Coulomb return mapping for the deformable 2D barrier.
 
-The default friction is ppf/IPC *smoothed* (a soft spring that creeps); this mode is the exact-cone
-return-map: a stiff stick spring k_t projected onto the Coulomb cone. Gates the two properties the
-smoothed mode cannot deliver:
-  * the friction force is EXACT Coulomb — f = k_t·slip while inside the cone, locked at μλ_n in slip;
-  * the slip-regime *consistent* tangent has ZERO stiffness in the saturated slip direction (it keeps
-    the −t̂⊗t̂ term the smoothed Gauss-Newton drops), i.e. no plateau floor — whereas the smoothed mode
-    has a nonzero floor μλ_n/u_t there (the broken-control contrast).
-Plus: friction_kt is a no-op when μ=0.
+The fixed-stiffness law uses f = k_t·slip in stick and reaches μλ_n in sliding.
+Both Coulomb laws give zero tangent stiffness along saturated slip on a flat edge.
 """
 from __future__ import annotations
 
@@ -27,7 +21,9 @@ CAP = MU * LAM_N                                   # Coulomb cap μλ_n: 0.16
 def _eval(friction_kt, slip, mu=MU):
     Xs0 = XS - np.array([[slip, 0.0]])             # secondary slipped +x by `slip` since step start
     return deformable_barrier_eval(XS, XA, XB, dhat=DHAT, kappa=KAPPA, mu=mu,
-                                   Xs0=Xs0, Xa0=XA, Xb0=XB, friction_kt=friction_kt)
+                                   Xs0=Xs0, Xa0=XA, Xb0=XB, friction_kt=friction_kt,
+                                   ft_prev=(np.zeros(1) if friction_kt is not None else None),
+                                   uel_prev=(np.zeros(1) if friction_kt is None else None))
 
 
 def _friction_force(friction_kt, slip):
@@ -47,16 +43,16 @@ def test_return_map_exact_coulomb_force():
     assert abs(_friction_force(kt, slip) - CAP) < 1e-12
 
 
-def test_slip_tangent_has_no_plateau_floor_unlike_smoothed():
+def test_slip_tangent_has_no_plateau_floor_in_either_law():
+    """Sliding: neither classical law keeps stiffness along the slip (P − t̂⊗t̂ = 0 in 2D). The removed
+    per-step law kept a floor μλ_n/u_t there."""
     kt = 1.0e3
     slip = 3.0 * CAP / kt                          # slip regime for both modes
     _, K_rm, _ = _eval(kt, slip)
     _, K_b, _ = _eval(kt, slip, mu=0.0)            # barrier-only tangent
-    _, K_sm, _ = _eval(None, slip)                 # smoothed mode, same slip
-    rm_xx = (K_rm - K_b)[0][0, 0]                  # return-map friction tangent, saturated x-x
-    sm_xx = (K_sm - K_b)[0][0, 0]                  # smoothed friction tangent, same entry
-    assert abs(rm_xx) < 1e-9                        # return-map: exactly zero (P − t̂⊗t̂ = 0 here)
-    assert sm_xx > 0.5 * CAP / slip                 # smoothed: the nonzero plateau floor μλ_n/u_t
+    _, K_el, _ = _eval(None, slip)                 # elastic-slip Coulomb law, same slip
+    assert abs((K_rm - K_b)[0][0, 0]) < 1e-9
+    assert abs((K_el - K_b)[0][0, 0]) < 1e-9
 
 
 def test_friction_kt_is_noop_without_friction():

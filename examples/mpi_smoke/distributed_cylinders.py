@@ -129,7 +129,7 @@ def main():
                            dof_per_node=2, n_svars=0, mcrd=2,
                            n_elem=max(len(my_gm), 1))
     dc = {"kind": "barrier", "nodes_ref": nodes, "secondary": bnodes, "edges": bedges,
-          "dhat": DHAT, "kappa": KAPPA, "mass": M[0::2]}   # ppf adaptive s=κ+M/d² capacity
+          "dhat": DHAT, "kappa": KAPPA}
 
     U_par, info = solve_dynamics_distributed(
         ndof, my_gm, my_coords, 2, elem.element_rk_batch, {}, M,

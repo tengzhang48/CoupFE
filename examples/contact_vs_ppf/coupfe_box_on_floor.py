@@ -2,8 +2,8 @@
 
 A soft Hex8 box rests on a **rigid floor** (`HalfSpace` — the analog of ppf's
 `scene.add.invisible.wall`) under **gravity tilted by θ** (equivalent to a slope
-of angle θ).  ppf/IPC **smoothed friction** on the contact resists tangential
-sliding.  Run from the repo root::
+of angle θ).  Coulomb **friction** on the contact resists tangential sliding.
+Run from the repo root::
 
     PYTHONPATH=. python examples/contact_vs_ppf/coupfe_box_on_floor.py
 
@@ -110,9 +110,10 @@ def run(theta_deg, mu, *, ne=2, grav=0.4, damp=0.5, n_steps=150, dt=0.02):
     gravity = ConstForce(np.arange(ndof), fext)
 
     floor = HalfSpace([0, 0, 0], [0, 0, 1])      # rigid floor z=0, normal +z
+    # the pressure-scaled friction law, by name (FRICTION_EPS = its elastic slip at the onset of sliding)
     contact = RigidBarrierContact(nodes, bottom, floor, dof_per_node=3,
                                   comps=(0, 1, 2), dhat=DHAT, kappa=KAPPA,
-                                  mass=nodal[bottom], mu=mu, friction_eps=FRICTION_EPS)
+                                  mu=mu, friction_law="coulomb", friction_eps=FRICTION_EPS)
 
     U, _ = solve_dynamics([grp, inertia, gravity, contact], np.zeros(ndof), ndof,
                           lambda t: {}, dt=dt, n_steps=n_steps)
@@ -128,7 +129,7 @@ def main():
     # the model-comparison point (ppf over-holds here; see README)
     slip_thr, gap_thr = run(35.0, 0.5)         # tan35=0.70 > μ=0.5
 
-    print("box on a rigid floor, tilted gravity, ppf-smoothed friction:")
+    print("box on a rigid floor, tilted gravity, Coulomb friction:")
     print(f"  θ=20° μ=2.0 (stick)      : slip={slip_stick:+.4f}  min_gap={gap_stick:+.4f}")
     print(f"  θ=20° μ=0.0 (frictionless): slip={slip_slide:+.4f}  min_gap={gap_slide:+.4f}")
     print(f"  θ=35° μ=0.5 (threshold)   : slip={slip_thr:+.4f}  min_gap={gap_thr:+.4f}")

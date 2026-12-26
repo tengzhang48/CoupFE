@@ -1,9 +1,9 @@
 """Dual-multiplier EXACT-STICK friction: an elastic block sheared on a rigid frictional floor. ``python run.py``.
 
-Where the ppf/IPC **smoothed** friction (``examples/contact_3d_friction``) reproduces the Coulomb force
-``f=μN`` but only *approaches* stick through a regularized plateau (residual creep ``~ μN·eps``), this
-example demonstrates the **dual-multiplier** (Alart-Curnier / active-set) treatment, which makes stick an
-exact *constraint* rather than a stiff spring:
+Where the barrier's Coulomb friction (``examples/contact_3d_friction``) reproduces the Coulomb force
+``f=μN`` and holds a stick through a stick stiffness (an elastic slip before sliding), this example demonstrates the
+**dual-multiplier** (Alart-Curnier / active-set) treatment, which makes stick an exact *constraint* rather
+than a stiff spring:
 
     stick:  v_t = 0   (the tangential slip is a CONSTRAINT; the friction force is its Lagrange multiplier)
     slip :  |F_t| = μP (the global resultant sits on the Coulomb cone; v_t > 0 is free)
