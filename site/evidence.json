@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "recordedDate": "2026-12-26",
-  "sourceCommit": "9ace3cbb9b02c9b0c1af6a4f1da869cae46e3bba",
+  "sourceCommit": "c3052fdd2bfb230f6fddf3a880aba1bdb9184926",
   "sourceCommitScope": "sourceCommit pins sourceFiles and numerical runs. presentationArtifacts are deterministic renderings created after the source-pinned solves and are not simulation inputs.",
   "scope": "Source-pinned current-revision example reruns. These values support only the named example and its documented qualification boundary.",
   "environment": {
@@ -32,7 +32,7 @@
     "tests/test_neo_hookean_material.py": "d6fef0803a50ab2e20c5188bf4dc522e6f16b622e177dda230cf4d54cc87b22f",
     "examples/contact_3d_blocks/run.py": "305c7f960f6524f2b5e55fa50f9577ce40c30885f28c7beb086453a88a642611",
     "examples/contact_3d_blocks/render.py": "6183cd999685a8110709278005c1d5efb9b4dd7f564019d09011ec0ac7b00958",
-    "examples/contact_3d_friction/run.py": "f54379a8e524b601905a9b2a26a9e0229e89bf58d57024918f6a9c7de18a7e3f",
+    "examples/contact_3d_friction/run.py": "ce47faa2db79d1ed70f8e5eab0be879b3a394ed845e6192c5ee0e3693863c0de",
     "tests/test_examples_contact_3d.py": "e84ddf18047e54051e77d93af518a1ec902ad32b2bc14495a852a02ab9d36008"
   },
   "presentationArtifacts": {
