@@ -317,9 +317,22 @@ The optional PETSc/MPI calls live in `coupfe.assembly.distributed`:
 cross-rank deformable-contact specifications. `solve_dynamics_distributed`
 accepts optional force, Robin, pressure, and deformable-contact specifications.
 A `"barrier"` contact specification takes the keys `"mu"`, `"friction_kt"`,
-`"friction_law"`, and `"friction_eps"` with the meaning given under
-[Contact APIs](#contact-apis). A step that does not converge raises
+`"friction_law"`, `"friction_eps"`, `"exact_friction_tangent"`, and `"body_id"` (2-D) with
+the meaning given under [Contact APIs](#contact-apis). A key that the contact does not
+take raises. A step that does not converge raises
 `NewtonFailure` on every rank before any state is committed.
+
+The parallel drivers differ from the serial ones:
+
+- `tol` is an absolute limit for `|R|`; there is no `rtol` relative to the first residual.
+- `line_search` is on or off; there is no `"admissible"` search.
+- Prescribed DOFs move to their values at once, without the collision bound. Keep
+  their motion per step below the gap.
+- `solve_dynamics_distributed` does not repeat a failed step with a smaller `dt`.
+- `solve_distributed` takes 2-D deformable contact only, and no `MovingHalfSpace`.
+- Another error than `NewtonFailure` on one rank (in an element or a callback) stops that rank
+  only, and the others wait.
+
 See the function signatures and `examples/mpi_smoke/` for the complete argument
 shape.
 
@@ -355,11 +368,14 @@ The barrier contacts share these friction arguments:
 | Argument | Meaning |
 |---|---|
 | `mu` | Coulomb coefficient; `0` means no friction. |
-| `friction_kt` | Fixed stick stiffness per contact. Required with `mu > 0` for the default law `"coulomb_kt"`. Start from `mu * lam_ref / eps`. |
+| `friction_kt` | Fixed stick stiffness per contact. Required with `mu > 0` for the default law `"coulomb_kt"`, and refused by `"coulomb"`. Start from `mu * lam_ref / eps`. |
 | `friction_law` | `"coulomb_kt"` (default) or `"coulomb"`, the pressure-scaled law. |
-| `friction_eps` | Elastic slip at the onset of sliding, for `"coulomb"` only. |
-| `exact_friction_tangent` (deformable) | Full derivative of the friction force. It is not symmetric during sliding. Default: on in 2-D, off in 3-D. |
-| `freeze_pairing` (deformable), `pairing` (3-D) | Keep each contact's feature during a solve. Default: on with friction, off without. |
+| `friction_eps` | Elastic slip at the onset of sliding, for `"coulomb"` only. The default `1e-4` is a length: choose it for your units. |
+| `exact_friction_tangent` (deformable) | Derivative of the friction force with the nodal rotations held fixed. In general it is not symmetric. Default: on in 2-D, off in 3-D. |
+| `freeze_pairing` (deformable), `pairing` (3-D) | Keep the edge or face of each node during a solve. Default: on with friction, off without. In 3-D `pairing` wins if both are given. |
+
+`dhat`, `kappa`, `mu` and the friction arguments must be finite and have the right sign,
+and the 3-D contact takes each edge once. Other input raises.
 
 The friction state belongs to the contact operator. For a restart of a run with
 deformable barrier contact, save `friction_state()` with the displacements and pass it to
@@ -373,10 +389,14 @@ Changes for existing code:
 | `friction_persistent=...` | Remove it. Every law carries its state. |
 | `mass=...` (stiffness `kappa + M/d^2`) | Remove it and size `kappa` so that `kappa * dhat**2` exceeds the nodal contact force. |
 | `all_primitive=True` | Removed. Use the default closest-feature contact. |
+| `friction_c1=True` (3-D) | Removed. The laws above have no smoothed onset. |
 | `SurfaceContact2D`, `MovingSphere` | Removed. Use `DeformableContact2D` and `MovingHalfSpace`. |
 | A `MovingHalfSpace` without a bound | Add `max_speed` or `max_acceleration`. |
+| `RigidBarrierContact(elastic_op=...)` | Add `ppf_norm=True` and choose `kappa` as a stiffness. |
+| `edges` of the 3-D contact with an edge listed twice | List each edge once. |
 
-These options raise an error; none is ignored.
+None of these is ignored. The message names the replacement, except for `all_primitive`,
+`SurfaceContact2D`, and `MovingSphere`, which give Python's own error.
 
 Small-scale exact-stick research calls live in
 `coupfe.operators.contact_semismooth`:

@@ -107,9 +107,11 @@ Test both laws in stick and in slip. The checks that find real errors are:
 - a held contact keeps its force when the motion stops;
 - a rigid rotation of both bodies gives no slip and turns the carried force;
 - a node that crosses to the next edge or face keeps its force;
-- a contact that enters during a step counts only the slip after the touch;
-- a closed stick cycle does no net work, and a sliding cycle dissipates
-  `4 mu N (A - s)` for amplitude `A` and elastic slip `s`; and
+- a contact that enters during a step counts only the slip after the touch (to first
+  order: the error must go down with the step);
+- with `"coulomb_kt"` a closed stick cycle does no net work, also when the normal force
+  changes (with `"coulomb"` it can create up to `mu dN friction_eps / 2`), and a sliding cycle
+  dissipates `4 mu N (A - s)` for amplitude `A` and elastic slip `s`; and
 - the tangent matches finite differences in stick and in slip. The exact tangent
   is not symmetric during sliding.
 

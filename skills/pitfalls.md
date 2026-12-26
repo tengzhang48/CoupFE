@@ -113,8 +113,8 @@ Path-dependent operators require a clear accepted-state protocol:
 - commit once, using a final real evaluation, after the driver accepts the
   global step.
 
-The generic solver helpers do not yet provide a complete increment-level
-transaction manager for every stateful generated element. This limitation is
+`newton_solve` and the dynamics drivers commit only a converged step.
+`solve_increments` passes no history between increments. This limitation is
 called out in the capabilities and API documentation. Application drivers must
 make their state policy explicit.
 

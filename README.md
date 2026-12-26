@@ -43,8 +43,8 @@ Two disciplines carry most of the design:
   Their smooth tangents are derived with complex-step differentiation. Other
   operators provide separately tested analytic or semismooth tangents.
 - **State evaluation and commit are separate operations.** Compiled elements do
-  not mutate internal state during residual/tangent evaluation. Generic
-  accepted-step orchestration is not yet complete for every driver; the exact
+  not mutate internal state during residual/tangent evaluation. The solvers commit
+  only a converged step; `solve_increments` is for models without history. The exact
   boundary is recorded in the capability table.
 
 Exact affine constraints use a separate, mesh-agnostic `U = Pq + U0`

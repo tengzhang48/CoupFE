@@ -60,8 +60,8 @@ fixed or handled by an appropriate nonsmooth method during differentiation.
 Stateful operators are designed around a transactional rule: trial residual
 and tangent evaluations start from committed state and do not modify it, while
 commit is a separate operation. The compiled-element interface follows that
-separation. Generic driver orchestration does not yet enforce accepted-step
-history in every failure and multi-increment path; the exact boundary is
+separation. The solvers commit only a converged step, and a failed one raises.
+`solve_increments` passes no history between increments; the exact boundary is
 documented in [`capabilities.md`](capabilities.md).
 
 ## Constraints

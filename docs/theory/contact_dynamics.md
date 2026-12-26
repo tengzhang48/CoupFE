@@ -73,8 +73,9 @@ drivers commit only after a converged solve; a custom driver must do the same.
 
 The barrier contacts (rigid, 2-D and 3-D) use the same classical law: an elastic
 stick that is carried from step to step and returned to the Coulomb cone. With
-`lambda_n` the barrier's normal force, `P = I - n ⊗ n`, and `ds` the tangential
-slip of the step,
+`lambda_n` the barrier's normal force, `P = I - n ⊗ n`, `ds` the slip of the
+step, and `Q` the rotation of the surface over the step, two laws are available.
+The default, `"coulomb_kt"`, carries the tangential force `q`:
 
 ```text
 q_trial = P (Q q_committed + k_t ds)
@@ -82,14 +83,24 @@ stick: |q_trial| <= mu lambda_n  ->  q = q_trial
 slip:  |q_trial| >  mu lambda_n  ->  q = mu lambda_n q_trial / |q_trial|.
 ```
 
-Two choices of the stick stiffness `k_t` are available:
+The law `"coulomb"` carries the elastic slip `u` instead. Its stick stiffness
+follows the normal force, so a stuck contact changes its force when `lambda_n`
+changes:
+
+```text
+u_trial = P (Q u_committed + ds)
+stick: |u_trial| <= eps  ->  u = u_trial
+slip:  |u_trial| >  eps  ->  u = eps u_trial / |u_trial|
+q = (mu lambda_n / eps) u.
+```
 
 | `friction_law` | Stick stiffness | Carried state | Property |
 |---|---|---|---|
-| `"coulomb_kt"` (default) | the fixed value `friction_kt` | tangential force | a closed stick cycle does no net work, also when the normal force changes |
-| `"coulomb"` | `mu lambda_n / friction_eps` | elastic slip | the slip at the onset of sliding is always `friction_eps`; a stick cycle in which the normal force changes by `dN` can create up to `mu dN friction_eps / 2` |
+| `"coulomb_kt"` (default) | the fixed value `k_t = friction_kt` | tangential force | a closed stick cycle does no net work, also when the normal force changes |
+| `"coulomb"` | `mu lambda_n / eps`, with `eps = friction_eps` | elastic slip | the slip at the onset of sliding is always `friction_eps`; a stick cycle in which the normal force changes by `dN` can create up to `mu dN friction_eps / 2` |
 
-`friction_kt` is required with `mu > 0`. A useful starting value is
+The default law requires `friction_kt` with `mu > 0`; the law `"coulomb"` does not
+take it. A useful starting value is
 `mu * lam_ref / eps`, with `lam_ref` a typical normal force of one contact and
 `eps` an elastic slip that is small compared with the sliding of interest.
 
@@ -97,22 +108,33 @@ Four details decide whether the force is right:
 
 - **The state is committed with the step.** The force depends on the path, not on
   the number of steps. A held contact keeps its force when the motion stops.
-- **The slip is objective.** `Q` is the rotation of the surface over the step,
-  interpolated from nodal rotations at the contact point. A rigid rotation of
-  both bodies produces no slip and turns the carried force with the surface.
+- **The slip between deformable bodies is objective.** `Q` comes from the nodal
+  rotations at the contact point (2-D, and vertex–face in 3-D) or from the pair of
+  edges (edge–edge). A rigid rotation of both bodies produces no slip and turns the
+  carried force with the surface. Nodal rotations are averaged linearly, so `Q`
+  is a rotation only up to the square of their difference: for nodes that turn by
+  5 degrees to either side, lengths are 0.4 % too short. A rigid obstacle does not
+  turn: there the carried state is projected onto the new tangent plane.
 - **A new contact starts at the touch.** In the step in which the gap goes from
   `g0 > dhat` to `g < dhat`, only the fraction `(dhat - g)/(g0 - g)` of the
-  tangential motion counts as slip.
+  tangential motion counts as slip. This is a first-order estimate. On a curved path
+  its error in that step can be as large as the friction force. A node that comes from
+  the side onto a rigid strip (`half_width`) counts no slip in its first step.
+  Use small steps when a contact starts.
 - **State crosses to the neighbour.** When a node slides from one edge or face to
   an adjacent one, the carried state goes with it. After lift-off, or on a
-  surface that is not adjacent, the contact is new.
+  surface that is not adjacent, the contact is new. In 3-D, two new edge pairs next to
+  the same earlier pair both start from its force. Each stays within its own Coulomb
+  limit, but their sum can be too large until the contact has moved by about its
+  elastic slip.
 
 The exact derivative of this law is not symmetric while a contact slides,
-because the friction force follows the normal force. The 2-D deformable contact
+because the friction force follows the normal force. With `"coulomb"`, and where the
+surface turns, it is not symmetric in stick either. The 2-D deformable contact
 uses it by default, and the 3-D contact offers it as
-`exact_friction_tangent=True`. The 3-D default and the rigid contact use a
-symmetric Gauss–Newton approximation, which changes the Newton path but not the
-converged force.
+`exact_friction_tangent=True`; both leave out how the nodal rotations depend on the
+displacements. The 3-D default and the rigid barrier use a symmetric Gauss–Newton
+approximation. These choices change the Newton path but not the converged force.
 
 An earlier per-step smoothed law measured slip from the start of each step and
 carried no state. A held contact then lost its force, and the force depended on
@@ -134,11 +156,17 @@ A node near a concave corner can be equally close to two faces. If the closest
 face is chosen again at every Newton iteration, the contact force can switch
 between two directions and Newton can cycle. With friction the default is
 therefore frozen pairing (`pairing="freeze"` in 3-D, `freeze_pairing=True` in
-2-D): a contact keeps its feature for the whole solve, and a contact that enters
+2-D): a node keeps its feature for the whole solve, and a node that enters
 during the solve keeps the first feature it meets. Pairs are chosen again at the
-commit, and a node that has left its feature's range is paired again at once.
+commit. With friction, a node that has left the range of its feature takes the
+closest one at once. Edge–edge pairs in 3-D are not frozen: every pair in the band
+acts.
+
 Without friction the default is live pairing; choose frozen pairing when aligned
-meshes make Newton cycle. The collision bound always checks every feature.
+meshes make Newton cycle. A frozen pair without friction stays until the commit, also
+when the node has slid past the end of its feature. Keep the sliding per step below the
+element size, and compare with live pairing. The collision bound always checks
+every feature.
 
 ## Cubic barrier and collision bound
 
@@ -152,7 +180,10 @@ B''(d) = 2 kappa (dhat - d).
 ```
 
 Unlike a logarithmic barrier, this polynomial energy remains finite at zero
-distance. One contact can carry at most `kappa dhat^2`. Choose `kappa` so that
+distance. One contact can carry at most `kappa dhat^2`. For the rigid barrier with
+`ppf_norm=True` the energy is multiplied by `2/dhat`, `kappa` is a stiffness, and the
+limit is `2 kappa dhat`; only this form takes `elastic_op`, which adds the stiffness of the
+body to `kappa`. Choose `kappa` so that
 the expected nodal force is well below this capacity; beyond it the gap
 collapses, the collision bound returns zero and the step fails. The energy alone
 does not enforce nonpenetration.
@@ -176,11 +207,13 @@ and its friction uses the slip relative to the wall. Over a time step the
 collision bound has to cover the wall's whole motion between two times. Sampling
 a user function can miss a short excursion, so the wall needs a bound on its
 trajectory: `max_speed` or `max_acceleration`. Without one, a time-swept bound
-raises.
+raises. A speed does not tell whether the wall comes closer or moves away, so
+`max_acceleration` gives the better bound for a wall that moves smoothly.
 
 A collision-bound claim requires all of the following:
 
-- the starting configuration is feasible;
+- the starting configuration is feasible, with a positive gap at every pair (in
+  3-D a pair that starts in touch allows no motion);
 - every relevant candidate pair is included;
 - the bound covers predictors, moving obstacles, and Newton corrections; and
 - the chosen driver honors the returned global minimum.
@@ -239,7 +272,8 @@ performance claim.
 both with the friction law above. Exact vertex/edge coincidences
 can be represented by more than one primitive stream and may double-count a
 contribution; this is a documented limitation rather than a general
-deduplication guarantee.
+deduplication guarantee. The distance has no sign. The collision bound, not the
+force, keeps a node on its side.
 
 ## Evidence boundary
 

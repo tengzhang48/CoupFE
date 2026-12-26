@@ -55,8 +55,8 @@ optimizing the code.
 4. **Declare state explicitly.** History-free models may use no state variables.
    Path-dependent models must distinguish committed and trial state and update
    state only after an accepted increment. Verify the chosen driver explicitly:
-   generic `solve_increments` is history-free, and `newton_solve` does not
-   expose a convergence flag before calling commit.
+   generic `solve_increments` is history-free, and `newton_solve` commits
+   only a converged solve.
 5. **Wrap the element.** Load a compiled kernel with `CompiledElement`, passing
    explicit `props`, `dof_per_node`, `n_svars`, `mcrd`, and `n_elem`, plus the
    generated `state_schema` when applicable. Then place it in an
